@@ -24,17 +24,14 @@ function getIdentifier(request: NextRequest, prefix: string = '', customKey?: st
     return `ratelimit:${prefix}:${hash}`
   }
   
-  // Use IP + User Agent for general rate limiting
+  // Hash IP only (never User-Agent) so attackers cannot bypass IP rate limits by rotating User-Agent headers
   const ip = getClientIpAddress(request)
-  
-  const userAgent = request.headers.get('user-agent') || 'unknown'
-  
   const hash = crypto
     .createHash('sha256')
-    .update(`${ip}:${userAgent}`)
+    .update(ip)
     .digest('hex')
     .slice(0, 16)
-  
+
   return `ratelimit:${prefix}:${hash}`
 }
 

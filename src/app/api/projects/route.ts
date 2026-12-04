@@ -261,7 +261,11 @@ export async function POST(request: NextRequest) {
       return newProject
     })
 
-    return NextResponse.json(project)
+    const { sharePassword: _omittedSharePassword, ...safeProject } = project
+    return NextResponse.json({
+      ...safeProject,
+      hasSharePassword: !!_omittedSharePassword,
+    })
   } catch (error) {
     logError('[API] Project creation error:', error)
     return NextResponse.json(

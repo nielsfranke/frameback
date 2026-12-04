@@ -163,21 +163,36 @@ export async function sendNotificationsWithRetry(config: {
       }
     })
     logMessage(`${logPrefix} Successfully sent`)
-  } else if (currentAttempts >= MAX_ATTEMPTS) {
-    await prisma.notificationQueue.updateMany({
-      where: { id: { in: notificationIds } },
+  } else {
+    const attemptsField = isClientNotification ? 'clientAttempts' : 'adminAttempts'
+    const failedField = isClientNotification ? 'clientFailed' : 'adminFailed'
+
+    // Only permanently fail entries that have individually reached MAX_ATTEMPTS
+    const permFailed = await prisma.notificationQueue.updateMany({
+      where: {
+        id: { in: notificationIds },
+        [attemptsField]: { gte: MAX_ATTEMPTS },
+      },
       data: {
-        [isClientNotification ? 'clientFailed' : 'adminFailed']: true,
-        lastError: lastError || `Failed after ${MAX_ATTEMPTS} attempts`
+        [failedField]: true,
+        lastError: lastError || `Failed after ${MAX_ATTEMPTS} attempts`,
       }
     })
-    logError(`${logPrefix} Permanently failed after ${MAX_ATTEMPTS} attempts`)
-  } else {
+
+    // Record error on remaining entries that still have retries left
     await prisma.notificationQueue.updateMany({
-      where: { id: { in: notificationIds } },
+      where: {
+        id: { in: notificationIds },
+        [attemptsField]: { lt: MAX_ATTEMPTS },
+      },
       data: { lastError: lastError || 'Send failed' }
     })
-    logMessage(`${logPrefix} Will retry (attempt ${currentAttempts}/${MAX_ATTEMPTS})`)
+
+    if (permFailed.count > 0) {
+      logError(`${logPrefix} Permanently failed ${permFailed.count} entry/entries after ${MAX_ATTEMPTS} attempts`)
+    } else {
+      logMessage(`${logPrefix} Will retry (attempt ${currentAttempts}/${MAX_ATTEMPTS})`)
+    }
   }
 
   return { success: sendSuccess, lastError }

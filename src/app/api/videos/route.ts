@@ -61,31 +61,33 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    if (!Number.isSafeInteger(originalFileSize) || originalFileSize <= 0) {
+      return NextResponse.json(
+        { error: videoMessages.invalidFileSize || 'Invalid file size' },
+        { status: 400 }
+      )
+    }
+
     const sanitizedOriginalFileName = fileValidation.sanitizedFilename || sanitizeFilename(originalFileName || 'upload.mp4')
 
-    // Get the project and existing videos with the same name
     const project = await prisma.project.findUnique({
       where: { id: projectId },
-      include: {
-        videos: {
-          where: { name: videoName },
-          orderBy: { version: 'desc' },
-          take: 1,
-        },
+      select: {
+        id: true,
+        enableRevisions: true,
+        maxRevisions: true,
       },
     })
 
     if (!project) {
-  return NextResponse.json({ error: videoMessages.projectNotFoundApi || 'Project not found' }, { status: 404 })
+      return NextResponse.json({ error: videoMessages.projectNotFoundApi || 'Project not found' }, { status: 404 })
     }
-
-    // Calculate next version number for this specific video name
-    const nextVersion = project.videos.length > 0 ? project.videos[0].version + 1 : 1
 
     // Check if revisions are enabled and validate (per-video tracking)
     if (project.enableRevisions && project.maxRevisions > 0) {
-      // Count existing versions for this specific video name (project.videos is already filtered by name)
-      const existingVersionCount = project.videos.length
+      const existingVersionCount = await prisma.video.count({
+        where: { projectId, name: videoName },
+      })
 
       if (existingVersionCount >= project.maxRevisions) {
         return NextResponse.json(
@@ -96,9 +98,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Create video record (Frameback: version number allocated under the group lock, so
-    // concurrent uploads of the same video never get the same number). `nextVersion`
-    // above is only used for the revision-limit check.
-    void nextVersion
+    // concurrent uploads of the same video never get the same number).
     const video = await createVersion({
       projectId,
       name: videoName,

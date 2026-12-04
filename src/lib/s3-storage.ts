@@ -156,13 +156,21 @@ async function s3UploadFileMultipart(
     completedParts.push({ ETag: res.ETag, PartNumber: partNumber })
   }
 
+  const inFlight = new Set<Promise<void>>()
   try {
     uploadId = await s3InitiateMultipartUpload(key, contentType)
 
     if (Buffer.isBuffer(body)) {
+      if (body.length === 0) {
+        await s3AbortMultipartUpload(key, uploadId)
+        uploadId = undefined
+        await getS3Client().send(
+          new PutObjectCommand({ Bucket: getS3Bucket(), Key: key, Body: body, ContentType: contentType })
+        )
+        return
+      }
       // Pre-known size — slice into part chunks and parallelise.
       const partCount = Math.ceil(body.length / partSize)
-      let nextPart = 1
       const queue = Array.from({ length: partCount }, (_, i) => i + 1)
 
       const workers = Array.from(
@@ -176,18 +184,18 @@ async function s3UploadFileMultipart(
           }
         }
       )
-      void nextPart
       await Promise.all(workers)
     } else {
       // Stream input — read part-sized chunks sequentially, then dispatch
       // each to one of N concurrent upload slots so we don't hold more than
       // SERVER_MULTIPART_CONCURRENCY parts in RAM at a time.
       let partNumber = 1
-      const inFlight = new Set<Promise<void>>()
       let pending: Buffer[] = []
       let pendingSize = 0
+      let firstError: unknown = null
 
       const flushPart = async () => {
+        if (firstError) throw firstError
         const partBody = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingSize)
         pending = []
         pendingSize = 0
@@ -195,12 +203,20 @@ async function s3UploadFileMultipart(
         // Throttle: if we already have N parts in flight, wait for one.
         while (inFlight.size >= SERVER_MULTIPART_CONCURRENCY) {
           await Promise.race(inFlight)
+          if (firstError) throw firstError
         }
-        const promise = uploadPart(myPart, partBody).finally(() => inFlight.delete(promise))
+        const promise = uploadPart(myPart, partBody)
+          .catch((err) => {
+            if (!firstError) firstError = err
+          })
+          .finally(() => {
+            inFlight.delete(promise)
+          })
         inFlight.add(promise)
       }
 
       for await (const chunk of body) {
+        if (firstError) throw firstError
         const buf: Buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         pending.push(buf)
         pendingSize += buf.length
@@ -212,12 +228,25 @@ async function s3UploadFileMultipart(
         await flushPart()
       }
       await Promise.all(inFlight)
+      if (firstError) throw firstError
+
+      if (completedParts.length === 0) {
+        await s3AbortMultipartUpload(key, uploadId)
+        uploadId = undefined
+        await getS3Client().send(
+          new PutObjectCommand({ Bucket: getS3Bucket(), Key: key, Body: Buffer.alloc(0), ContentType: contentType })
+        )
+        return
+      }
     }
 
     // CompleteMultipartUpload requires PartNumber-ordered parts.
     completedParts.sort((a, b) => (a.PartNumber ?? 0) - (b.PartNumber ?? 0))
     await s3CompleteMultipartUpload(key, uploadId, completedParts)
   } catch (err) {
+    if (inFlight.size > 0) {
+      await Promise.allSettled(inFlight)
+    }
     if (uploadId) {
       try { await s3AbortMultipartUpload(key, uploadId) } catch { /* swallow abort errors */ }
     }
@@ -248,9 +277,13 @@ export async function s3DeleteFile(key: string): Promise<void> {
 
 /** Delete all objects under a key prefix (paginated). */
 export async function s3DeleteDirectory(prefix: string): Promise<void> {
+  const trimmed = prefix.replace(/^\/+|\/+$/g, '').trim()
+  if (!trimmed || trimmed === '.' || trimmed.includes('..') || trimmed.includes('\0')) {
+    throw new Error(`Refusing to delete unsafe S3 prefix: "${prefix}"`)
+  }
   const client = getS3Client()
   const bucket = getS3Bucket()
-  const normalizedPrefix = prefix.endsWith('/') ? prefix : `${prefix}/`
+  const normalizedPrefix = `${trimmed}/`
   let continuationToken: string | undefined
 
   do {
@@ -259,15 +292,33 @@ export async function s3DeleteDirectory(prefix: string): Promise<void> {
     )
     const objects = res.Contents ?? []
     if (objects.length > 0) {
-      await client.send(
+      const delRes = await client.send(
         new DeleteObjectsCommand({
           Bucket: bucket,
           Delete: { Objects: objects.map((o) => ({ Key: o.Key! })), Quiet: true },
         })
       )
+      if (delRes.Errors && delRes.Errors.length > 0) {
+        const first = delRes.Errors[0]
+        throw new Error(`Failed to delete S3 object "${first.Key}": ${first.Code ?? ''} ${first.Message ?? ''}`.trim())
+      }
     }
     continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined
   } while (continuationToken)
+}
+
+/** Return the object size in bytes via HeadObject, or null if not found. */
+export async function s3GetFileSize(key: string): Promise<number | null> {
+  try {
+    const res = await getS3Client().send(new HeadObjectCommand({ Bucket: getS3Bucket(), Key: key }))
+    return typeof res.ContentLength === 'number' ? res.ContentLength : null
+  } catch (err: unknown) {
+    if (err instanceof NotFound) return null
+    const e = err as { $metadata?: { httpStatusCode?: number }; message?: string }
+    if (e?.$metadata?.httpStatusCode === 404) return null
+    const status = e?.$metadata?.httpStatusCode
+    throw new Error(`S3 HeadObject failed for key "${key}"${status ? ` (HTTP ${status})` : ''}: ${e?.message ?? String(err)}`)
+  }
 }
 
 /** Return true if the object exists; false on 404; rethrows on any other error. */
@@ -391,14 +442,19 @@ export async function s3GetPresignedDownloadUrl(
   filename?: string,
   contentType?: string
 ): Promise<string> {
+  const safeUtf8Name = filename ? filename.replace(/[\r\n\x00]/g, '').trim() : undefined
+  const safeAsciiName = safeUtf8Name
+    ? safeUtf8Name.replace(/["\\]/g, '').replace(/[^\x20-\x7E]/g, '_').substring(0, 255).trim() || 'download'
+    : undefined
+
   return getSignedUrl(
     getS3Client(),
     new GetObjectCommand({
       Bucket: getS3Bucket(),
       Key: key,
-      ...(filename && {
+      ...(safeUtf8Name && safeAsciiName && {
         ResponseContentDisposition:
-          `attachment; filename="${filename.replace(/["\\]/g, '')}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(safeUtf8Name)}`,
       }),
       ...(contentType && { ResponseContentType: contentType }),
     }),

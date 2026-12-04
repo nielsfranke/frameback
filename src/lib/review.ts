@@ -41,6 +41,7 @@ export type ReviewErrorCode =
   | 'CONCURRENT_UPDATE'
   | 'RULE_NOT_SUPPORTED'
   | 'PROJECT_NOT_FOUND'
+  | 'INVALID_INPUT'
 
 export class ReviewError extends Error {
   constructor(public code: ReviewErrorCode, message: string) {
@@ -188,7 +189,7 @@ export async function ensureGroup(projectId: string, name: string, db: Tx | Db =
   await db.$executeRaw`
     INSERT INTO "VideoGroup" ("id", "projectId", "name", "sortOrder", "createdAt", "updatedAt")
     VALUES (${'vg_' + randomUUID()}, ${projectId}, ${name},
-            (SELECT count(*)::int FROM "VideoGroup" WHERE "projectId" = ${projectId}), now(), now())
+            (SELECT COALESCE(MAX("sortOrder"), 0) + 1 FROM "VideoGroup" WHERE "projectId" = ${projectId}), now(), now())
     ON CONFLICT ("projectId", "name") DO NOTHING`
   const group = await db.videoGroup.findUniqueOrThrow({ where: { projectId_name: { projectId, name } }, select: { id: true } })
   return group.id
@@ -364,9 +365,12 @@ export async function adminUpdateVersion(
   return runTx(db, async (tx) => {
     const pre = await tx.video.findUnique({ where: { id: params.videoId }, select: { projectId: true } })
     if (!pre) throw new ReviewError('VIDEO_NOT_FOUND', 'Video not found')
-    const newName = params.name?.trim()
-    // The target group is derived from the requested NAME (not from a pre-lock comparison),
-    // so a concurrent rename cannot leave name and group out of sync.
+    const newName = params.name !== undefined ? params.name.trim() : undefined
+    if (newName !== undefined && newName.length === 0) {
+      throw new ReviewError('INVALID_INPUT', 'Video name cannot be empty')
+    }
+    // Acquire Project SHARE lock before touching/creating VideoGroup to honor Project -> VideoGroup lock order
+    await lockProject(tx, pre.projectId, 'SHARE')
     const targetGroupId = newName !== undefined ? await ensureGroup(pre.projectId, newName, tx) : null
     const video = await lockedVideo(tx, params.videoId, targetGroupId ? [targetGroupId] : [])
     // Both groups are locked: snapshot approvals to report what this edit took away from
@@ -395,6 +399,11 @@ export async function adminUpdateVersion(
       if (targetOpen && targetCurrent?.id === video.id && targetOpen.videoId !== video.id) {
         await closeRequest(tx, targetOpen.id, 'SUPERSEDED')
         await setState(tx, targetOpen.videoId, 'DRAFT')
+      }
+      // Clean up orphaned source VideoGroup if no versions remain in it
+      const remainingInOldGroup = await tx.video.count({ where: { groupId: video.groupId } })
+      if (remainingInOldGroup === 0) {
+        await tx.videoGroup.delete({ where: { id: video.groupId } })
       }
     } else if (newName !== undefined && newName !== video.name) {
       // same group, different spelling stored on this row only (should not happen; keep consistent)

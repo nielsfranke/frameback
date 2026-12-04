@@ -3,9 +3,9 @@ import jwt from 'jsonwebtoken'
 import crypto from 'crypto'
 import { prisma } from './db'
 import { verifyPassword } from './encryption'
-import { revokeToken, isTokenRevoked, isUserTokensRevoked } from './token-revocation'
+import { revokeToken, claimTokenRevocation, isTokenRevoked, isUserTokensRevoked } from './token-revocation'
 import { getRedis } from './redis'
-import { isShareSessionRevoked } from './session-invalidation'
+import { isShareAccessRevoked } from './session-invalidation'
 import { logError, logWarn } from './logging'
 import { getAdminSessionTimeoutSeconds } from './settings'
 
@@ -145,8 +145,13 @@ export async function verifyShareToken(token: string): Promise<SharePayload | nu
     if (decoded.type !== 'share') return null
     if (await isTokenRevoked(token)) return null
 
-    // Check if session is revoked (auth mode changes, etc.)
-    if (decoded.sessionId && await isShareSessionRevoked(decoded.sessionId)) {
+    // Check session, project and global revocations (works even with analytics disabled)
+    const issuedAtMs = typeof decoded.iat === 'number' ? decoded.iat * 1000 : undefined
+    if (await isShareAccessRevoked({
+      sessionId: decoded.sessionId,
+      projectId: decoded.projectId,
+      issuedAtMs,
+    })) {
       return null
     }
 
@@ -203,20 +208,23 @@ export async function refreshAdminTokens(params: {
     return null
   }
 
-  // Signature valid. If this token is already in the revocation blacklist, it was rotated
-  // before — this is a reuse attempt. Kill the entire token family for this user.
-  if (await isTokenRevoked(refreshToken)) {
+  // User-level revocation (e.g. password reset, family already killed).
+  if (await isUserTokensRevoked(payload.userId, payload.iat)) return null
+
+  const refreshTtl = verifiedRemainingTtl(refreshToken, ADMIN_REFRESH_SECRET, REFRESH_TOKEN_DURATION)
+  if (refreshTtl <= 0) return null
+
+  // Atomically claim the refresh token with SET ... NX to prevent parallel rotation races.
+  // If already claimed, this is a reuse attempt: kill the entire token family.
+  const claimed = await claimTokenRevocation(refreshToken, refreshTtl)
+  if (!claimed) {
     await revokeTokenFamily(payload.userId)
     return null
   }
 
-  // User-level revocation (e.g. password reset, family already killed).
-  if (await isUserTokensRevoked(payload.userId, payload.iat)) return null
-
   if (fingerprintHash) {
     const storedFingerprint = await getTokenFingerprint(payload.userId, refreshToken)
     if (storedFingerprint && storedFingerprint !== fingerprintHash) {
-      await revokeToken(refreshToken, remainingTtl(refreshToken, ADMIN_REFRESH_SECRET))
       await revokeTokenFamily(payload.userId)
       return null
     }
@@ -227,7 +235,6 @@ export async function refreshAdminTokens(params: {
     select: { id: true, email: true, name: true, role: true },
   })
   if (!user) {
-    await revokeToken(refreshToken, remainingTtl(refreshToken, ADMIN_REFRESH_SECRET))
     return null
   }
 
@@ -236,8 +243,6 @@ export async function refreshAdminTokens(params: {
   const accessToken = signAdminAccess(user, payload.sessionId, adminTtl)
   const newRefreshToken = signAdminRefresh(user, payload.sessionId, rotationId)
 
-  // Revoke old refresh token on rotation
-  await revokeToken(refreshToken, remainingTtl(refreshToken, ADMIN_REFRESH_SECRET))
   if (fingerprintHash) {
     await storeTokenFingerprint(user.id, newRefreshToken, fingerprintHash)
   }
@@ -261,10 +266,16 @@ export async function revokePresentedTokens(tokens: { accessToken?: string | nul
   const { accessToken, refreshToken } = tokens
 
   if (accessToken) {
-    await revokeToken(accessToken, remainingTtl(accessToken, ADMIN_ACCESS_SECRET))
+    const ttl = verifiedRemainingTtl(accessToken, ADMIN_ACCESS_SECRET, REFRESH_TOKEN_DURATION)
+    if (ttl > 0) {
+      await revokeToken(accessToken, ttl)
+    }
   }
   if (refreshToken) {
-    await revokeToken(refreshToken, remainingTtl(refreshToken, ADMIN_REFRESH_SECRET))
+    const ttl = verifiedRemainingTtl(refreshToken, ADMIN_REFRESH_SECRET, REFRESH_TOKEN_DURATION)
+    if (ttl > 0) {
+      await revokeToken(refreshToken, ttl)
+    }
   }
 }
 
@@ -354,27 +365,31 @@ export async function getAuthContext(request: NextRequest): Promise<{
   return { user, isAdmin, shareContext }
 }
 
-function remainingTtl(token: string, secret: string | undefined | null): number {
-  const fallbackTtl = 60 // Ensure a valid TTL even if token parsing fails
-
+/**
+ * Verify JWT signature before computing remaining TTL and clamp it to `maxTtlSeconds`.
+ * Prevents unauthenticated callers from injecting arbitrary long-lived Redis keys via forged tokens.
+ */
+function verifiedRemainingTtl(
+  token: string,
+  secret: string | undefined | null,
+  maxTtlSeconds: number
+): number {
   if (!secret) {
     logWarn('[AUTH] Missing JWT secret while computing remaining TTL')
-    return fallbackTtl
-  }
-
-  const decoded = jwt.decode(token) as jwt.JwtPayload | null
-  if (!decoded?.exp) {
-    logWarn('[AUTH] Token missing exp claim while computing remaining TTL')
-    return fallbackTtl
-  }
-
-  const now = Math.floor(Date.now() / 1000)
-  const ttl = decoded.exp - now
-  if (ttl <= 0) {
     return 0
   }
 
-  return ttl
+  try {
+    const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as jwt.JwtPayload
+    if (!decoded?.exp) return 0
+    const now = Math.floor(Date.now() / 1000)
+    const ttl = decoded.exp - now
+    if (ttl <= 0) return 0
+    return Math.min(ttl, maxTtlSeconds)
+  } catch {
+    // Expired or invalid signature: nothing to revoke in Redis
+    return 0
+  }
 }
 
 async function storeTokenFingerprint(userId: string, refreshToken: string, fingerprintHash: string): Promise<void> {

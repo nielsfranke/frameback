@@ -636,7 +636,7 @@ export async function getEmailSettings(forceRefresh = false): Promise<EmailSetti
 export async function getRecipientLocale(recipientEmail: string): Promise<string> {
   try {
     const contact = await prisma.clientContact.findFirst({
-      where: { email: recipientEmail },
+      where: { email: { equals: recipientEmail.trim(), mode: 'insensitive' } },
       select: { language: true },
     })
     if (contact?.language) return contact.language
@@ -673,6 +673,9 @@ async function createTransporter(customConfig?: any) {
     port: settings.smtpPort,
     secure: secure,
     requireTLS: requireTLS,
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 30_000,
     auth: {
       user: settings.smtpUsername,
       pass: settings.smtpPassword,
@@ -692,9 +695,10 @@ export async function sendEmail({
   html: string
   text?: string
 }) {
+  let transporter: ReturnType<typeof nodemailer.createTransport> | null = null
   try {
     const settings = await getEmailSettings()
-    const transporter = await createTransporter()
+    transporter = await createTransporter()
 
     const fromAddress = settings.smtpFromAddress || settings.smtpUsername || 'noreply@vitransfer.com'
     const companyName = sanitizeEmailHeader(settings.companyName || 'Frameback')
@@ -711,6 +715,12 @@ export async function sendEmail({
   } catch (error) {
     logError('Error sending email:', error)
     return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
+  } finally {
+    try {
+      transporter?.close()
+    } catch {
+      // ignore close errors
+    }
   }
 }
 
@@ -969,7 +979,7 @@ export async function sendCommentNotificationEmail({
     '{{VIDEO_NAME}}': videoName,
     '{{VERSION_LABEL}}': versionLabel,
     '{{AUTHOR_NAME}}': authorName,
-    '{{COMMENT_CONTENT}}': escapeHtml(commentContent),
+    '{{COMMENT_CONTENT}}': commentContent,
     '{{TIMECODE}}': timecodeText,
     '{{SHARE_URL}}': shareUrl,
     '{{COMPANY_NAME}}': companyName,
@@ -1068,7 +1078,7 @@ export async function sendAdminCommentNotificationEmail({
     '{{PROJECT_TITLE}}': projectTitle,
     '{{VIDEO_NAME}}': videoName,
     '{{VERSION_LABEL}}': versionLabel,
-    '{{COMMENT_CONTENT}}': escapeHtml(commentContent),
+    '{{COMMENT_CONTENT}}': commentContent,
     '{{TIMECODE}}': timecodeText,
     '{{ADMIN_URL}}': adminUrl,
     '{{COMPANY_NAME}}': companyName,
@@ -1102,7 +1112,7 @@ export async function sendAdminCommentNotificationEmail({
   )
 
   const results = await Promise.allSettled(promises)
-  const successCount = results.filter(r => r.status === 'fulfilled').length
+  const successCount = results.filter(r => r.status === 'fulfilled' && r.value.success).length
 
   return {
     success: successCount > 0,
@@ -1201,7 +1211,7 @@ export async function sendAdminProjectApprovedEmail({
   )
 
   const results = await Promise.allSettled(promises)
-  const successCount = results.filter(r => r.status === 'fulfilled').length
+  const successCount = results.filter(r => r.status === 'fulfilled' && r.value.success).length
 
   return {
     success: successCount > 0,
@@ -1492,7 +1502,7 @@ export async function sendDueDateReminderEmail({
   )
 
   const results = await Promise.allSettled(promises)
-  const successCount = results.filter(r => r.status === 'fulfilled').length
+  const successCount = results.filter(r => r.status === 'fulfilled' && r.value.success).length
 
   return {
     success: successCount > 0,
@@ -1639,7 +1649,7 @@ export async function sendAdminClientUploadEmail({
   )
 
   const results = await Promise.allSettled(promises)
-  const successCount = results.filter(r => r.status === 'fulfilled').length
+  const successCount = results.filter(r => r.status === 'fulfilled' && r.value.success).length
 
   return {
     success: successCount > 0,

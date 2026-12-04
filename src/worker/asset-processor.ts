@@ -1,6 +1,6 @@
-import { Job } from 'bullmq'
+import { Job, UnrecoverableError } from 'bullmq'
 import { prisma } from '../lib/db'
-import { downloadFile } from '../lib/storage'
+import { downloadFile, deleteFile } from '../lib/storage'
 import { ALLOWED_ASSET_TYPES } from '../lib/file-validation'
 import fs from 'fs'
 import path from 'path'
@@ -97,8 +97,9 @@ export async function processAsset(job: Job<AssetProcessingJob>) {
             fileType: 'INVALID - ' + fileType.mime
           }
         })
+        await deleteFile(storagePath).catch(() => {})
 
-        throw new Error(`File MIME type '${fileType.mime}' is not compatible with expected category '${expectedCategory}'`)
+        throw new UnrecoverableError(`File MIME type '${fileType.mime}' is not compatible with expected category '${expectedCategory}'`)
       }
     } else {
       // No expected category - auto-detect from MIME type
@@ -120,8 +121,9 @@ export async function processAsset(job: Job<AssetProcessingJob>) {
             fileType: 'INVALID - ' + fileType.mime
           }
         })
+        await deleteFile(storagePath).catch(() => {})
 
-        throw new Error(`File content does not match any allowed asset type. Detected: ${fileType.mime}`)
+        throw new UnrecoverableError(`File content does not match any allowed asset type. Detected: ${fileType.mime}`)
       }
 
       finalCategory = detectedCategory

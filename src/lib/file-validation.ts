@@ -15,12 +15,12 @@ export const FILE_LIMITS = {
   ALLOWED_EXTENSIONS: ['.mp4', '.mov', '.avi', '.webm', '.mkv']
 }
 
-// Allowed asset types by category
+// Allowed asset types by category (kept in sync with asset-validation.ts)
 export const ALLOWED_ASSET_TYPES = {
   image: {
     // SVG intentionally excluded - can contain embedded JavaScript/XSS payloads
-    extensions: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff'],
-    mimeTypes: ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/tiff']
+    extensions: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.psd', '.ai', '.eps'],
+    mimeTypes: ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/tiff', 'image/vnd.adobe.photoshop', 'application/postscript', 'application/pdf']
   },
   thumbnail: {
     extensions: ['.jpg', '.jpeg', '.png'],
@@ -39,12 +39,16 @@ export const ALLOWED_ASSET_TYPES = {
     mimeTypes: ['text/plain', 'text/vtt', 'application/x-subrip', 'application/octet-stream']
   },
   project: {
-    extensions: ['.prproj', '.aep', '.fcp', '.drp', '.drt', '.dra', '.zip', '.rar', '.7z'],
-    mimeTypes: ['application/octet-stream', 'application/zip', 'application/x-rar-compressed', 'application/x-7z-compressed']
+    extensions: ['.prproj', '.aep', '.fcp', '.drp', '.drt', '.dra', '.fcpbundle', '.fcpxml', '.zip', '.rar', '.7z'],
+    mimeTypes: ['application/octet-stream', 'application/zip', 'application/x-rar-compressed', 'application/x-7z-compressed', 'application/xml', 'text/xml']
   },
   document: {
-    extensions: ['.pdf', '.doc', '.docx', '.txt', '.rtf'],
+    extensions: ['.pdf', '.doc', '.docx', '.txt', '.md', '.rtf'],
     mimeTypes: ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'application/rtf']
+  },
+  archive: {
+    extensions: ['.zip', '.rar', '.7z', '.tar', '.gz'],
+    mimeTypes: ['application/zip', 'application/x-rar-compressed', 'application/x-7z-compressed', 'application/x-tar', 'application/gzip']
   },
   other: {
     extensions: ['.zip', '.rar', '.7z', '.tar', '.gz'],
@@ -100,11 +104,19 @@ export function sanitizeFilename(filename: string): string {
   // Prevent directory traversal
   safe = safe.replace(/\.\./g, '')
   
-  // Limit length while preserving extension
+  // Limit length while preserving a reasonable extension
   if (safe.length > 255) {
-    const ext = safe.slice(safe.lastIndexOf('.'))
-    const name = safe.slice(0, 255 - ext.length)
-    safe = name + ext
+    const dotIdx = safe.lastIndexOf('.')
+    if (dotIdx > 0) {
+      const ext = safe.slice(dotIdx)
+      if (ext.length <= 20) {
+        safe = safe.slice(0, 255 - ext.length) + ext
+      } else {
+        safe = safe.slice(0, 255)
+      }
+    } else {
+      safe = safe.slice(0, 255)
+    }
   }
   
   // Ensure not empty and not just dots
@@ -259,13 +271,16 @@ export function validateAssetFile(
     }
   }
 
-  // If extension didn't match, try MIME type
-  for (const [cat, config] of Object.entries(ALLOWED_ASSET_TYPES)) {
-    if (config.mimeTypes.includes(mimeType.toLowerCase())) {
-      return {
-        valid: true,
-        sanitizedFilename,
-        detectedCategory: cat
+  // If extension didn't match, try specific MIME type (never match generic application/octet-stream alone)
+  const normalizedMime = mimeType.toLowerCase()
+  if (normalizedMime !== 'application/octet-stream') {
+    for (const [cat, config] of Object.entries(ALLOWED_ASSET_TYPES)) {
+      if (config.mimeTypes.includes(normalizedMime)) {
+        return {
+          valid: true,
+          sanitizedFilename,
+          detectedCategory: cat
+        }
       }
     }
   }

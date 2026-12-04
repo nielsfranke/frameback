@@ -450,6 +450,7 @@ export async function flushPendingAdminNotifications(): Promise<void> {
 
     logMessage(`[FLUSH-ADMIN] Sending ${validNotifications.length} queued notification(s) to ${admins.length} admin(s)`)
 
+    let sentCount = 0
     for (const admin of admins) {
       const summaryEmail = await generateAdminSummaryEmail({
         companyName,
@@ -461,11 +462,18 @@ export async function flushPendingAdminNotifications(): Promise<void> {
         locale: emailSettings.language || 'en',
       })
 
-      await sendEmail({
+      const res = await sendEmail({
         to: admin.email,
         subject: summaryEmail.subject,
         html: summaryEmail.html,
       })
+      if (res.success) sentCount++
+      else logError(`[FLUSH-ADMIN] Failed to send summary to ${admin.email}: ${res.error}`)
+    }
+
+    if (sentCount === 0) {
+      logError('[FLUSH-ADMIN] No admin emails succeeded, keeping notifications queued')
+      return
     }
 
     const ids = validNotifications.map(n => n.id)
@@ -579,6 +587,7 @@ export async function flushPendingClientNotifications(projectId: string): Promis
 
     logMessage(`[FLUSH-CLIENT] Sending ${validNotifications.length} queued notification(s) to ${recipients.length} recipient(s) for "${project.title}"`)
 
+    let sentClientCount = 0
     for (const recipient of recipients) {
       let unsubscribeUrl: string | undefined
       try {
@@ -605,11 +614,18 @@ export async function flushPendingClientNotifications(projectId: string): Promis
         locale: await getRecipientLocale(recipient.email!),
       })
 
-      await sendEmail({
+      const res = await sendEmail({
         to: recipient.email!,
         subject: summaryEmail.subject,
         html: summaryEmail.html,
       })
+      if (res.success) sentClientCount++
+      else logError(`[FLUSH-CLIENT] Failed to send summary to ${recipient.email}: ${res.error}`)
+    }
+
+    if (sentClientCount === 0) {
+      logError(`[FLUSH-CLIENT] No client emails succeeded for "${project.title}", keeping notifications queued`)
+      return
     }
 
     const ids = validNotifications.map(n => n.id)

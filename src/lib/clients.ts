@@ -88,14 +88,29 @@ export async function applyClientBackfill(confirmed?: ConfirmedItem[]) {
   await prisma.$transaction(async (tx) => {
     // backfills are rare: one at a time (no lock cycles between runs), projects in id order
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('frameback-client-backfill'))`
+
+    // Load all existing companies once into an in-memory map (avoids N+1 full table scans)
+    const existingCompanies = await tx.clientCompany.findMany({ select: { id: true, name: true } })
+    const byKey = new Map<string, Array<{ id: string; name: string }>>()
+    for (const c of existingCompanies) {
+      const k = nameKey(c.name)
+      const list = byKey.get(k)
+      if (list) list.push(c)
+      else byKey.set(k, [c])
+    }
+
     for (const it of [...items].sort((a, b) => a.projectId.localeCompare(b.projectId))) {
+      const trimmedClientName = it.clientName.trim()
+      if (!trimmedClientName) {
+        log.push({ ...it, result: 'skipped' }); continue
+      }
       const [p] = await tx.$queryRaw<Array<{ companyName: string | null; clientCompanyId: string | null }>>`
         SELECT "companyName", "clientCompanyId" FROM "Project" WHERE id = ${it.projectId} FOR UPDATE`
       if (!p || p.clientCompanyId || !p.companyName || nameKey(p.companyName) !== nameKey(it.companyName)) {
         log.push({ ...it, result: 'skipped' }); continue
       }
-      const key = nameKey(it.clientName)
-      const same = (await tx.clientCompany.findMany({ select: { id: true, name: true } })).filter((c) => nameKey(c.name) === key)
+      const key = nameKey(trimmedClientName)
+      const same = byKey.get(key) ?? []
       let clientId: string | undefined
       if (it.clientId) {
         // previewed as "link to existing": it must still be the only match
@@ -103,7 +118,9 @@ export async function applyClientBackfill(confirmed?: ConfirmedItem[]) {
       } else if (same.length === 1) {
         clientId = same[0].id // created meanwhile (or earlier in this run): reuse
       } else if (same.length === 0) {
-        clientId = (await tx.clientCompany.create({ data: { name: it.clientName }, select: { id: true } })).id
+        const createdCompany = await tx.clientCompany.create({ data: { name: trimmedClientName }, select: { id: true, name: true } })
+        clientId = createdCompany.id
+        byKey.set(key, [createdCompany])
         created++
       }
       if (!clientId) { log.push({ ...it, result: 'skipped' }); continue }
@@ -143,6 +160,7 @@ export async function duplicateSuggestions() {
 }
 
 export async function keepSeparate(aId: string, bId: string) {
+  if (aId === bId) throw new ClientError('INVALID', 'Cannot keep a client separate from itself')
   const [x, y] = pairKey(aId, bId)
   await prisma.clientMergeDecision.upsert({ where: { aId_bId: { aId: x, bId: y } }, update: { decision: 'KEEP_SEPARATE', decidedAt: new Date() }, create: { aId: x, bId: y, decision: 'KEEP_SEPARATE' } })
 }

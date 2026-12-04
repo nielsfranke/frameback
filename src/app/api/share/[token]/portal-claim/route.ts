@@ -51,7 +51,7 @@ export async function POST(
     })
 
     if (!project) {
-      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
     }
 
     if (project.status !== 'IN_REVIEW' && project.status !== 'APPROVED') {

@@ -4,22 +4,81 @@ import { prisma } from '@/lib/db'
 import { videoQueue, getAssetQueue, getProjectUploadQueue, getPhotoQueue } from '@/lib/queue'
 import { ALL_ALLOWED_EXTENSIONS } from '@/lib/asset-validation'
 import { ALLOWED_PHOTO_TYPES } from '@/lib/file-validation'
-import { initStorage, moveFile } from '@/lib/storage'
+import { initStorage, moveFile, isS3Mode, getTusUploadDir } from '@/lib/storage'
 import path from 'path'
 import fs from 'fs'
 import { Readable } from 'stream'
 import type { NextApiRequest, NextApiResponse } from 'next'
 import { logError, logMessage } from '@/lib/logging'
 import { parseBearerToken, verifyAdminAccessToken, verifyShareToken } from '@/lib/auth'
-import { isS3Mode } from '@/lib/storage'
+import { resolveSingleUploadTarget } from '@/lib/s3-upload-auth'
 import { handleReverseShareUploadNotification } from '@/lib/upload-notifications'
+import { rateLimit } from '@/lib/rate-limit'
+import { getRateLimitSettings } from '@/lib/settings'
 
-
-const TUS_UPLOAD_DIR = '/tmp/vitransfer-tus-uploads'
+const TUS_UPLOAD_DIR = getTusUploadDir()
 const ABSOLUTE_MAX_UPLOAD_SIZE_BYTES = 1000 * 1024 * 1024 * 1024 // 1000 GB hard safety cap
 
-if (!fs.existsSync(TUS_UPLOAD_DIR)) {
-  fs.mkdirSync(TUS_UPLOAD_DIR, { recursive: true })
+function ensureTusUploadDir() {
+  if (!fs.existsSync(TUS_UPLOAD_DIR)) {
+    fs.mkdirSync(TUS_UPLOAD_DIR, { recursive: true })
+  }
+}
+
+ensureTusUploadDir()
+
+type TusCaller =
+  | { kind: 'admin'; userId: string }
+  | { kind: 'share'; projectId: string; sessionId: string; permissions: string[]; guest: boolean }
+
+async function authenticateTusRequest(req: Request | NextApiRequest): Promise<TusCaller | null> {
+  const bearer = parseBearerToken(req as any)
+  if (!bearer) return null
+
+  const adminPayload = await verifyAdminAccessToken(bearer)
+  if (adminPayload && adminPayload.role === 'ADMIN') {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: adminPayload.userId },
+      select: { role: true },
+    })
+    if (dbUser?.role === 'ADMIN') {
+      return { kind: 'admin', userId: adminPayload.userId }
+    }
+  }
+
+  const sharePayload = await verifyShareToken(bearer)
+  if (sharePayload) {
+    return {
+      kind: 'share',
+      projectId: sharePayload.projectId,
+      sessionId: sharePayload.sessionId,
+      permissions: sharePayload.permissions ?? [],
+      guest: !!sharePayload.guest,
+    }
+  }
+
+  return null
+}
+
+function ownerTagForCaller(caller: TusCaller): string {
+  return caller.kind === 'admin'
+    ? `admin:${caller.userId}`
+    : `share:${caller.projectId}:${caller.sessionId}`
+}
+
+function readTusSidecarOwner(uploadId: string): string | null {
+  if (!uploadId || uploadId.includes('/') || uploadId.includes('\\') || uploadId.includes('..')) {
+    return null
+  }
+  const metaPath = path.join(TUS_UPLOAD_DIR, `${uploadId}.json`)
+  try {
+    if (!fs.existsSync(metaPath)) return null
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+    const owner = parsed?.metadata?._owner
+    return typeof owner === 'string' ? owner : null
+  } catch {
+    return null
+  }
 }
 
 const tusServer: Server = new Server({
@@ -32,89 +91,99 @@ const tusServer: Server = new Server({
   respectForwardedHeaders: true,
   relativeLocation: true,
 
+  async onIncomingRequest(req, uploadId) {
+    if (req.method === 'OPTIONS') return
+
+    const caller = await authenticateTusRequest(req)
+    if (!caller) {
+      throw { status_code: 401, body: 'Authentication required' }
+    }
+
+    // For existing upload operations (PATCH, HEAD, DELETE), verify ownership for non-admins
+    if (uploadId && caller.kind !== 'admin') {
+      const owner = readTusSidecarOwner(uploadId)
+      if (!owner || owner !== ownerTagForCaller(caller)) {
+        throw { status_code: 403, body: 'Access denied' }
+      }
+    }
+  },
+
   async onUploadCreate(req, upload) {
     try {
-      const bearer = parseBearerToken(req as any)
+      ensureTusUploadDir()
 
-      if (!bearer) {
+      const caller = await authenticateTusRequest(req)
+      if (!caller) {
+        throw { status_code: 401, body: 'Authentication required' }
+      }
+
+      const isAdmin = caller.kind === 'admin'
+
+      const target = resolveSingleUploadTarget({
+        videoId: upload.metadata?.videoId as string | undefined,
+        assetId: upload.metadata?.assetId as string | undefined,
+        projectUploadId: upload.metadata?.projectUploadId as string | undefined,
+        photoId: upload.metadata?.photoId as string | undefined,
+      })
+
+      if (!target) {
         throw {
-          status_code: 401,
-          body: 'Authentication required'
+          status_code: 400,
+          body: 'Exactly one metadata target is required: videoId, assetId, projectUploadId, or photoId',
         }
       }
 
-      // Try admin auth first, then fall back to share token auth
-      let isAdmin = false
-      const adminPayload = await verifyAdminAccessToken(bearer)
-      if (adminPayload && adminPayload.role === 'ADMIN') {
-        isAdmin = true
-      } else {
-        // Try share token auth for client uploads
-        const sharePayload = await verifyShareToken(bearer)
-        if (!sharePayload) {
-          throw {
-            status_code: 403,
-            body: 'Access denied'
-          }
+      if (!isAdmin) {
+        // Share tokens can only upload assets or project uploads (not videos or photos)
+        if (target.kind !== 'asset' && target.kind !== 'projectUpload') {
+          throw { status_code: 403, body: 'Share tokens can only upload assets or project files' }
         }
 
-        // Share tokens can only upload assets or project uploads (not videos)
-        if (!upload.metadata?.assetId && !upload.metadata?.projectUploadId) {
-          throw {
-            status_code: 403,
-            body: 'Share tokens can only upload assets'
-          }
+        if (!caller.permissions.includes('comment')) {
+          throw { status_code: 403, body: 'Comment permission required' }
         }
 
-        if (!sharePayload.permissions?.includes('comment')) {
-          throw {
-            status_code: 403,
-            body: 'Comment permission required'
-          }
+        if (caller.guest) {
+          throw { status_code: 403, body: 'Guest access cannot upload files' }
         }
 
-        // Guests cannot upload
-        if (sharePayload.guest) {
-          throw {
-            status_code: 403,
-            body: 'Guest access cannot upload files'
-          }
-        }
-
-        if (upload.metadata?.projectUploadId) {
-          // Reverse share upload — verify the ProjectUpload record
+        if (target.kind === 'projectUpload') {
           const projectUpload = await prisma.projectUpload.findUnique({
-            where: { id: upload.metadata.projectUploadId as string },
-            select: { projectId: true, uploadedBySessionId: true },
+            where: { id: target.id },
+            select: { projectId: true, uploadedBySessionId: true, uploadCompletedAt: true },
           })
 
           if (!projectUpload) {
             throw { status_code: 404, body: 'Upload record not found' }
           }
-
-          if (projectUpload.projectId !== sharePayload.projectId) {
+          if (projectUpload.projectId !== caller.projectId) {
             throw { status_code: 403, body: 'Upload does not belong to your project' }
           }
-
-          if (projectUpload.uploadedBySessionId !== sharePayload.sessionId) {
+          if (projectUpload.uploadedBySessionId !== caller.sessionId) {
             throw { status_code: 403, body: 'Upload does not belong to your session' }
+          }
+          if (projectUpload.uploadCompletedAt !== null) {
+            throw { status_code: 409, body: 'Upload has already been completed' }
           }
 
           const project = await prisma.project.findUnique({
-            where: { id: sharePayload.projectId },
-            select: { allowReverseShare: true },
+            where: { id: caller.projectId },
+            select: { allowReverseShare: true, status: true },
           })
 
-          if (!project?.allowReverseShare) {
+          if (!project || project.status === 'ARCHIVED') {
+            throw { status_code: 403, body: 'Project is archived' }
+          }
+          if (!project.allowReverseShare) {
             throw { status_code: 403, body: 'File submissions are not enabled for this project' }
           }
         } else {
-          // Comment attachment upload — verify VideoAsset record
           const asset = await prisma.videoAsset.findUnique({
-            where: { id: upload.metadata.assetId as string },
+            where: { id: target.id },
             select: {
               uploadedBy: true,
               uploadedBySessionId: true,
+              uploadCompletedAt: true,
               video: { select: { projectId: true } },
             },
           })
@@ -122,39 +191,30 @@ const tusServer: Server = new Server({
           if (!asset) {
             throw { status_code: 404, body: 'Asset record not found' }
           }
-
           if (asset.uploadedBy !== 'client') {
             throw { status_code: 403, body: 'Access denied' }
           }
-
-          if (asset.video.projectId !== sharePayload.projectId) {
+          if (asset.video.projectId !== caller.projectId) {
             throw { status_code: 403, body: 'Asset does not belong to your project' }
           }
-
-          if (asset.uploadedBySessionId !== sharePayload.sessionId) {
+          if (asset.uploadedBySessionId !== caller.sessionId) {
             throw { status_code: 403, body: 'Asset does not belong to your session' }
+          }
+          if (asset.uploadCompletedAt !== null) {
+            throw { status_code: 409, body: 'Asset upload has already been completed' }
           }
 
           const project = await prisma.project.findUnique({
-            where: { id: sharePayload.projectId },
-            select: { allowClientAssetUpload: true, photoOnlyShare: true },
+            where: { id: caller.projectId },
+            select: { allowClientAssetUpload: true, photoOnlyShare: true, status: true },
           })
 
-          if (!project?.allowClientAssetUpload || project.photoOnlyShare) {
+          if (!project || project.status === 'ARCHIVED') {
+            throw { status_code: 403, body: 'Project is archived' }
+          }
+          if (!project.allowClientAssetUpload || project.photoOnlyShare) {
             throw { status_code: 403, body: 'File attachments are not enabled for this project' }
           }
-        }
-      }
-
-      const videoId = upload.metadata?.videoId as string
-      const assetId = upload.metadata?.assetId as string
-      const projectUploadId = upload.metadata?.projectUploadId as string
-      const photoId = upload.metadata?.photoId as string
-
-      if (!videoId && !assetId && !projectUploadId && !photoId) {
-        throw {
-          status_code: 400,
-          body: 'Missing required metadata: videoId, assetId, projectUploadId, or photoId'
         }
       }
 
@@ -167,111 +227,88 @@ const tusServer: Server = new Server({
       const requestedSize = Number(upload.size || 0)
 
       if (!Number.isFinite(requestedSize) || requestedSize <= 0) {
-        throw {
-          status_code: 400,
-          body: 'Invalid upload size metadata'
-        }
+        throw { status_code: 400, body: 'Invalid upload size metadata' }
       }
 
       if (requestedSize > maxUploadSizeBytes) {
         throw {
           status_code: 413,
-          body: `Upload exceeds maximum allowed size of ${maxUploadSizeGB} GB`
+          body: `Upload exceeds maximum allowed size of ${maxUploadSizeGB} GB`,
         }
       }
 
       if (requestedSize > ABSOLUTE_MAX_UPLOAD_SIZE_BYTES) {
-        throw {
-          status_code: 413,
-          body: 'Upload exceeds maximum allowed size'
-        }
+        throw { status_code: 413, body: 'Upload exceeds maximum allowed size' }
       }
 
-      if (videoId) {
-        // In S3 mode, video uploads must go through /api/uploads/s3/presign — not TUS.
-        // TUS is only used for local filesystem storage.
+      if (target.kind === 'video') {
         if (isS3Mode()) {
           throw { status_code: 400, body: 'Video uploads must use the S3 multipart upload path in S3 mode' }
         }
-
-        // Only admins can upload videos
         if (!isAdmin) {
-          throw {
-            status_code: 403,
-            body: 'Admin access required for video uploads'
-          }
+          throw { status_code: 403, body: 'Admin access required for video uploads' }
         }
 
         const video = await prisma.video.findUnique({
-          where: { id: videoId }
+          where: { id: target.id },
+          select: { id: true, status: true },
         })
-
         if (!video) {
-          throw {
-            status_code: 404,
-            body: 'Video record not found'
-          }
+          throw { status_code: 404, body: 'Video record not found' }
         }
-
         if (video.status !== 'UPLOADING') {
-          throw {
-            status_code: 400,
-            body: 'Video is not in UPLOADING state'
-          }
+          throw { status_code: 409, body: 'Video is not in UPLOADING state' }
         }
-      }
-
-      if (assetId && isAdmin) {
-        // Admin asset upload — just verify asset exists (share token path already verified above)
+      } else if (target.kind === 'asset' && isAdmin) {
         const asset = await prisma.videoAsset.findUnique({
-          where: { id: assetId }
+          where: { id: target.id },
+          select: { id: true, uploadCompletedAt: true },
         })
-
         if (!asset) {
-          throw {
-            status_code: 404,
-            body: 'Asset record not found'
-          }
+          throw { status_code: 404, body: 'Asset record not found' }
         }
-      }
-
-      if (projectUploadId && isAdmin) {
+        if (asset.uploadCompletedAt !== null) {
+          throw { status_code: 409, body: 'Asset upload has already been completed' }
+        }
+      } else if (target.kind === 'projectUpload' && isAdmin) {
         const projectUpload = await prisma.projectUpload.findUnique({
-          where: { id: projectUploadId },
-          select: { id: true },
+          where: { id: target.id },
+          select: { id: true, uploadCompletedAt: true },
         })
-
         if (!projectUpload) {
-          throw {
-            status_code: 404,
-            body: 'Upload record not found'
-          }
+          throw { status_code: 404, body: 'Upload record not found' }
         }
-      }
-
-      if (photoId) {
-        // Photo uploads are admin-only
+        if (projectUpload.uploadCompletedAt !== null) {
+          throw { status_code: 409, body: 'Upload has already been completed' }
+        }
+      } else if (target.kind === 'photo') {
         if (!isAdmin) {
-          throw {
-            status_code: 403,
-            body: 'Admin access required for photo uploads'
-          }
+          throw { status_code: 403, body: 'Admin access required for photo uploads' }
         }
-
         const photo = await prisma.photo.findUnique({
-          where: { id: photoId },
-          select: { id: true },
+          where: { id: target.id },
+          select: { id: true, uploadCompletedAt: true },
         })
-
         if (!photo) {
-          throw {
-            status_code: 404,
-            body: 'Photo record not found'
-          }
+          throw { status_code: 404, body: 'Photo record not found' }
+        }
+        if (photo.uploadCompletedAt !== null) {
+          throw { status_code: 409, body: 'Photo upload has already been completed' }
         }
       }
 
-      return { metadata: upload.metadata }
+      // Persist only the single validated target + server-assigned owner tag
+      const cleanMetadata: Record<string, string | null> = {
+        ...(upload.metadata?.filename ? { filename: String(upload.metadata.filename) } : {}),
+        ...(upload.metadata?.filetype ? { filetype: String(upload.metadata.filetype) } : {}),
+        _owner: ownerTagForCaller(caller),
+      }
+      if (target.kind === 'video') cleanMetadata.videoId = target.id
+      else if (target.kind === 'asset') cleanMetadata.assetId = target.id
+      else if (target.kind === 'projectUpload') cleanMetadata.projectUploadId = target.id
+      else if (target.kind === 'photo') cleanMetadata.photoId = target.id
+
+      return { metadata: cleanMetadata }
     } catch (error) {
       logError('[UPLOAD] Error in onUploadCreate:', error)
       throw error
@@ -324,27 +361,29 @@ async function handleVideoUploadFinish(tusFilePath: string, upload: any, videoId
 
   const fileSize = await verifyUploadedFile(tusFilePath, upload.size)
 
-  await validateVideoFile(tusFilePath, upload.metadata?.filename as string)
+  await validateVideoFile(tusFilePath, (upload.metadata?.filename as string) || video.originalFileName)
 
   await initStorage()
 
-  // Move the completed TUS temp file into final storage. In FS mode this is
-  // an O(1) fs.rename when /tmp and STORAGE_ROOT share a filesystem (typical
-  // Docker setup) — much faster than the previous re-streaming copy.
   await moveFile(
     tusFilePath,
     video.originalStoragePath,
     fileSize,
-    upload.metadata?.filetype as string || 'video/mp4'
+    'application/octet-stream'
   )
 
-  await prisma.video.update({
-    where: { id: videoId },
+  const updated = await prisma.video.updateMany({
+    where: { id: videoId, status: 'UPLOADING' },
     data: {
       status: 'PROCESSING',
       processingProgress: 0,
+      originalFileSize: BigInt(fileSize),
     },
   })
+  if (updated.count === 0) {
+    await cleanupTUSMetadata(tusFilePath)
+    throw new Error(`Video is no longer in UPLOADING state: ${videoId}`)
+  }
 
   logMessage(`[UPLOAD] Video ${videoId} upload complete, status updated to PROCESSING`)
 
@@ -373,23 +412,31 @@ async function handleAssetUploadFinish(tusFilePath: string, upload: any, assetId
     throw new Error(`Asset record not found for upload completion: ${assetId}`)
   }
 
+  if (asset.uploadCompletedAt !== null) {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(`Asset upload already completed: ${assetId}`)
+  }
+
   const fileSize = await verifyUploadedFile(tusFilePath, upload.size)
 
-  await validateUploadedAssetFile(tusFilePath, upload.metadata?.filename as string)
+  await validateUploadedAssetFile(tusFilePath, (upload.metadata?.filename as string) || asset.fileName)
 
   await initStorage()
 
-  const actualFileType = upload.metadata?.filetype as string || 'application/octet-stream'
-  await moveFile(tusFilePath, asset.storagePath, fileSize, actualFileType)
+  await moveFile(tusFilePath, asset.storagePath, fileSize, 'application/octet-stream')
 
-  await prisma.videoAsset.update({
-    where: { id: assetId },
+  const updated = await prisma.videoAsset.updateMany({
+    where: { id: assetId, uploadCompletedAt: null },
     data: {
-      fileType: actualFileType,
+      fileType: 'application/octet-stream',
       fileSize: BigInt(fileSize),
       uploadCompletedAt: new Date(),
     },
   })
+  if (updated.count === 0) {
+    await cleanupTUSMetadata(tusFilePath)
+    throw new Error(`Asset upload already completed: ${assetId}`)
+  }
 
   const assetQueue = getAssetQueue()
 
@@ -417,23 +464,31 @@ async function handleProjectUploadFinish(tusFilePath: string, upload: any, proje
     throw new Error(`Upload record not found: ${projectUploadId}`)
   }
 
+  if (projectUpload.uploadCompletedAt !== null) {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(`Upload already completed: ${projectUploadId}`)
+  }
+
   const fileSize = await verifyUploadedFile(tusFilePath, upload.size)
 
-  await validateUploadedAssetFile(tusFilePath, upload.metadata?.filename as string)
+  await validateUploadedAssetFile(tusFilePath, (upload.metadata?.filename as string) || projectUpload.fileName)
 
   await initStorage()
 
-  const actualFileType = upload.metadata?.filetype as string || 'application/octet-stream'
-  await moveFile(tusFilePath, projectUpload.storagePath, fileSize, actualFileType)
+  await moveFile(tusFilePath, projectUpload.storagePath, fileSize, 'application/octet-stream')
 
-  await prisma.projectUpload.update({
-    where: { id: projectUploadId },
+  const updated = await prisma.projectUpload.updateMany({
+    where: { id: projectUploadId, uploadCompletedAt: null },
     data: {
-      fileType: actualFileType,
+      fileType: 'application/octet-stream',
       fileSize: BigInt(fileSize),
       uploadCompletedAt: new Date(),
     },
   })
+  if (updated.count === 0) {
+    await cleanupTUSMetadata(tusFilePath)
+    throw new Error(`Upload already completed: ${projectUploadId}`)
+  }
 
   // Queue project upload for magic byte MIME detection in worker
   const projectUploadQueue = getProjectUploadQueue()
@@ -469,23 +524,31 @@ async function handlePhotoUploadFinish(tusFilePath: string, upload: any, photoId
     throw new Error(`Photo record not found for upload completion: ${photoId}`)
   }
 
+  if (photo.uploadCompletedAt !== null) {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(`Photo upload already completed: ${photoId}`)
+  }
+
   const fileSize = await verifyUploadedFile(tusFilePath, upload.size)
 
-  await validateUploadedPhotoFile(tusFilePath, upload.metadata?.filename as string)
+  await validateUploadedPhotoFile(tusFilePath, (upload.metadata?.filename as string) || photo.fileName)
 
   await initStorage()
 
-  const actualFileType = upload.metadata?.filetype as string || 'application/octet-stream'
-  await moveFile(tusFilePath, photo.storagePath, fileSize, actualFileType)
+  await moveFile(tusFilePath, photo.storagePath, fileSize, 'application/octet-stream')
 
-  await prisma.photo.update({
-    where: { id: photoId },
+  const updated = await prisma.photo.updateMany({
+    where: { id: photoId, uploadCompletedAt: null },
     data: {
-      fileType: actualFileType,
+      fileType: 'application/octet-stream',
       fileSize: BigInt(fileSize),
       uploadCompletedAt: new Date(),
     },
   })
+  if (updated.count === 0) {
+    await cleanupTUSMetadata(tusFilePath)
+    throw new Error(`Photo upload already completed: ${photoId}`)
+  }
 
   const photoQueue = getPhotoQueue()
   await photoQueue.add('process-photo', {
@@ -520,55 +583,45 @@ async function verifyUploadedFile(tusFilePath: string, expectedSize?: number): P
 }
 
 async function validateVideoFile(tusFilePath: string, filename?: string) {
-  // Validate file extension
-  if (filename) {
-    const ext = filename.toLowerCase().slice(filename.lastIndexOf('.'))
-    const allowedExtensions = ['.mp4', '.mov', '.avi', '.webm', '.mkv']
+  const dotIdx = filename ? filename.lastIndexOf('.') : -1
+  const ext = filename && dotIdx > 0 ? filename.toLowerCase().slice(dotIdx) : ''
+  const allowedExtensions = ['.mp4', '.mov', '.avi', '.webm', '.mkv']
 
-    if (!allowedExtensions.includes(ext)) {
-      await cleanupTUSFile(tusFilePath)
-      throw new Error(
-        `Invalid file extension: ${ext}. Allowed video formats: ${allowedExtensions.join(', ')}`
-      )
-    }
+  if (!ext || !allowedExtensions.includes(ext)) {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(
+      `Invalid file extension: ${ext || '(none)'}. Allowed video formats: ${allowedExtensions.join(', ')}`
+    )
   }
 
-  // NOTE: Magic byte validation is performed in the video-processor worker
-  // This ensures proper file content validation happens during processing
-  // without causing Next.js build issues with the file-type ESM module
   logMessage(`[UPLOAD] File extension validation passed, magic byte check will run in worker`)
 }
 
 async function validateUploadedAssetFile(tusFilePath: string, filename?: string) {
-  // Validate file extension
-  if (filename) {
-    const ext = filename.toLowerCase().slice(filename.lastIndexOf('.'))
-    if (!ALL_ALLOWED_EXTENSIONS.includes(ext)) {
-      await cleanupTUSFile(tusFilePath)
-      throw new Error(
-        `Invalid file extension: ${ext}. Allowed: ${ALL_ALLOWED_EXTENSIONS.join(', ')}`
-      )
-    }
+  const dotIdx = filename ? filename.lastIndexOf('.') : -1
+  const ext = filename && dotIdx > 0 ? filename.toLowerCase().slice(dotIdx) : ''
+
+  if (!ext || !ALL_ALLOWED_EXTENSIONS.includes(ext)) {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(
+      `Invalid file extension: ${ext || '(none)'}. Allowed: ${ALL_ALLOWED_EXTENSIONS.join(', ')}`
+    )
   }
 
-  // NOTE: Magic byte validation is performed in the asset-processor worker
-  // This ensures proper file content validation happens during processing
-  // without causing Next.js build issues with the file-type ESM module
   logMessage(`[UPLOAD] Asset extension validation passed, magic byte check will run in worker`)
 }
 
 async function validateUploadedPhotoFile(tusFilePath: string, filename?: string) {
-  if (filename) {
-    const ext = filename.toLowerCase().slice(filename.lastIndexOf('.'))
-    if (!ALLOWED_PHOTO_TYPES.extensions.includes(ext)) {
-      await cleanupTUSFile(tusFilePath)
-      throw new Error(
-        `Invalid file extension: ${ext}. Allowed: ${ALLOWED_PHOTO_TYPES.extensions.join(', ')}`
-      )
-    }
+  const dotIdx = filename ? filename.lastIndexOf('.') : -1
+  const ext = filename && dotIdx > 0 ? filename.toLowerCase().slice(dotIdx) : ''
+
+  if (!ext || !ALLOWED_PHOTO_TYPES.extensions.includes(ext)) {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(
+      `Invalid file extension: ${ext || '(none)'}. Allowed: ${ALLOWED_PHOTO_TYPES.extensions.join(', ')}`
+    )
   }
 
-  // NOTE: Magic byte validation is performed in the photo-processor worker
   logMessage(`[UPLOAD] Photo extension validation passed, magic byte check will run in worker`)
 }
 
@@ -676,6 +729,20 @@ async function fromWebResponse(webRes: Response, res: NextApiResponse): Promise<
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     const webRequest = toWebRequest(req)
+
+    if (req.method === 'POST') {
+      const { uploadRateLimit } = await getRateLimitSettings()
+      const limited = await rateLimit(webRequest as any, {
+        windowMs: 60 * 1000,
+        maxRequests: uploadRateLimit,
+        message: 'Too many upload requests. Please slow down.',
+      }, 'tus-upload-create')
+      if (limited) {
+        await fromWebResponse(limited, res)
+        return
+      }
+    }
+
     const webResponse = await tusServer.handleWeb(webRequest)
     await fromWebResponse(webResponse, res)
   } catch (error) {

@@ -4,6 +4,20 @@
  */
 import { Prisma } from '@prisma/client'
 import { prisma } from './db'
+import { invalidateShareTokensByProject } from './session-invalidation'
+import { logError } from './logging'
+
+async function withDeadlockRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn()
+    } catch (err: any) {
+      const code = err?.code || err?.meta?.code
+      const isDeadlock = code === '40P01' || (typeof err?.message === 'string' && err.message.includes('40P01'))
+      if (!isDeadlock || attempt >= maxRetries) throw err
+    }
+  }
+}
 
 export class FolderError extends Error {
   constructor(public code: 'NOT_FOUND' | 'INVALID' | 'ALREADY_UNDONE' | 'CONFLICT', message: string) {
@@ -163,85 +177,122 @@ export async function moveProjects(input: MoveInput) {
  * into an existing folder or a newly created one. Only projects without a folder are touched.
  */
 export async function moveProjectsGrouped(groups: Array<{ folderId?: string; newFolderName?: string; projectIds: string[] }>, actorUserId?: string) {
-  return prisma.$transaction(async (tx) => {
+  return withDeadlockRetry(() => prisma.$transaction(async (tx) => {
     const now = new Date()
     const createdFolderIds: string[] = []
     const items: Array<{ projectId: string; prevFolderId: string | null; newFolderId: string }> = []
     const allIds = [...new Set(groups.flatMap((g) => g.projectIds))]
     if (allIds.length === 0) throw new FolderError('INVALID', 'No projects given')
+
+    // Lock existing target folders in deterministic ID order BEFORE locking projects
+    // (consistent Folder -> Project lock order prevents deadlocks with moveProjects/deleteFolder).
+    const existingFolderIds = [...new Set(groups.map((g) => g.folderId).filter((id): id is string => !!id))].sort()
+    for (const fid of existingFolderIds) {
+      await lockFolderShared(tx, fid)
+    }
+
     const locked = await tx.$queryRaw<Array<{ id: string; folderId: string | null }>>`
       SELECT id, "folderId" FROM "Project" WHERE id IN (${Prisma.join(allIds)}) ORDER BY id FOR UPDATE`
     const current = new Map(locked.map((p) => [p.id, p.folderId]))
+
     for (const g of groups) {
+      const eligible = g.projectIds.filter((pid) => current.has(pid) && current.get(pid) === null)
+      if (eligible.length === 0) continue
+
       let target = g.folderId
       if (!target) {
         const f = await tx.folder.create({ data: { name: validName(g.newFolderName ?? '') } })
         target = f.id
         createdFolderIds.push(f.id)
-      } else {
-        await lockFolderShared(tx, target)
       }
-      for (const pid of g.projectIds) {
-        // the preview was computed for unfiled projects; anything filed since is left alone
-        if (!current.has(pid) || current.get(pid) !== null) continue
+      for (const pid of eligible) {
+        if (current.get(pid) !== null) continue
         items.push({ projectId: pid, prevFolderId: null, newFolderId: target })
         current.set(pid, target)
       }
     }
+
     const batch = await tx.folderMoveBatch.create({
       data: { createdAt: now, createdFolderIds, actorUserId: actorUserId ?? null, items: { create: items } },
       select: { id: true },
     })
+
+    // Batch update per destination folder instead of N+1 individual updates
+    const byTarget = new Map<string, string[]>()
     for (const it of items) {
-      await tx.project.update({ where: { id: it.projectId }, data: { folderId: it.newFolderId, folderChangedAt: now, folderBatchId: batch.id } })
+      const list = byTarget.get(it.newFolderId)
+      if (list) list.push(it.projectId)
+      else byTarget.set(it.newFolderId, [it.projectId])
     }
-    // folders created for groups whose projects were all filed meanwhile stay empty: drop them
-    for (const fid of createdFolderIds) {
-      if (!items.some((i) => i.newFolderId === fid)) await tx.folder.delete({ where: { id: fid } })
+    for (const [targetFolderId, pids] of byTarget) {
+      await tx.project.updateMany({
+        where: { id: { in: pids } },
+        data: { folderId: targetFolderId, folderChangedAt: now, folderBatchId: batch.id },
+      })
     }
+
     return { batchId: batch.id, moved: items.length }
-  })
+  }))
 }
 
 /**
  * Undo a move batch. A project is only moved back while the batch is still the last
  * thing that placed it (Project.folderBatchId). Folders the batch created are removed
- * only if they are empty afterwards (under an exclusive folder lock, so a concurrent
- * move into them either waits and then fails, or happened before and keeps it).
+ * only if they have no projects AND no subfolders afterwards (under tree + exclusive folder lock).
  */
 export async function undoMoveBatch(batchId: string) {
-  return prisma.$transaction(async (tx) => {
+  return withDeadlockRetry(() => prisma.$transaction(async (tx) => {
     const [batch] = await tx.$queryRaw<Array<{ id: string; createdAt: Date; undoneAt: Date | null; createdFolderIds: string[] }>>`
       SELECT id, "createdAt", "undoneAt", "createdFolderIds" FROM "FolderMoveBatch" WHERE id = ${batchId} FOR UPDATE`
     if (!batch) throw new FolderError('NOT_FOUND', 'Batch not found')
     if (batch.undoneAt) throw new FolderError('ALREADY_UNDONE', 'Already undone')
+
+    if (batch.createdFolderIds.length > 0) {
+      await lockTree(tx)
+    }
+
     const items = await tx.folderMoveItem.findMany({ where: { batchId } })
     const now = new Date()
     let reverted = 0
     let skipped = 0
     if (items.length) {
+      // Lock all still-existing previous destination folders in ID order BEFORE projects
+      // (falls back to null gracefully if a previous folder was deleted in the meantime).
+      const prevIds = [...new Set(items.map((i) => i.prevFolderId).filter((x): x is string => !!x))].sort()
+      const lockedFolders = prevIds.length > 0
+        ? await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM "Folder" WHERE id IN (${Prisma.join(prevIds)}) ORDER BY id FOR SHARE`
+        : []
+      const existing = new Set(lockedFolders.map((f) => f.id))
+
+      const projectIds = [...new Set(items.map((i) => i.projectId))]
       const projects = await tx.$queryRaw<Array<{ id: string; folderBatchId: string | null }>>`
-        SELECT id, "folderBatchId" FROM "Project" WHERE id IN (${Prisma.join(items.map((i) => i.projectId))}) ORDER BY id FOR UPDATE`
+        SELECT id, "folderBatchId" FROM "Project" WHERE id IN (${Prisma.join(projectIds)}) ORDER BY id FOR UPDATE`
       const byId = new Map(projects.map((p) => [p.id, p]))
-      const prevIds = [...new Set(items.map((i) => i.prevFolderId).filter((x): x is string => !!x))]
-      const existing = new Set((await tx.folder.findMany({ where: { id: { in: prevIds } }, select: { id: true } })).map((f) => f.id))
+
       for (const it of items) {
         const p = byId.get(it.projectId)
         if (!p || p.folderBatchId !== batchId) { skipped++; continue }
         const back = it.prevFolderId && existing.has(it.prevFolderId) ? it.prevFolderId : null
-        if (back) await lockFolderShared(tx, back)
         await tx.project.update({ where: { id: it.projectId }, data: { folderId: back, folderChangedAt: now, folderBatchId: null } })
         reverted++
       }
     }
-    for (const fid of batch.createdFolderIds) {
+
+    for (const fid of [...batch.createdFolderIds].sort()) {
       if (!(await lockFolderExclusive(tx, fid))) continue
-      const left = await tx.project.count({ where: { folderId: fid } })
-      if (left === 0) await tx.folder.delete({ where: { id: fid } })
+      const [projectsLeft, childrenLeft] = await Promise.all([
+        tx.project.count({ where: { folderId: fid } }),
+        tx.folder.count({ where: { parentId: fid } }),
+      ])
+      if (projectsLeft === 0 && childrenLeft === 0) {
+        await tx.folder.delete({ where: { id: fid } })
+      }
     }
+
     await tx.folderMoveBatch.update({ where: { id: batchId }, data: { undoneAt: now } })
     return { reverted, skipped }
-  })
+  }))
 }
 
 const RESTORABLE = new Set(['IN_REVIEW', 'APPROVED', 'SHARE_ONLY'])
@@ -252,7 +303,10 @@ const RESTORABLE = new Set(['IN_REVIEW', 'APPROVED', 'SHARE_ONLY'])
  */
 export async function archiveProjects(projectIds: string[]) {
   const ids = [...new Set(projectIds)]
-  return prisma.$transaction(async (tx) => {
+  if (ids.length === 0) {
+    return { previous: {} as Record<string, string>, stamps: {} as Record<string, string> }
+  }
+  const result = await prisma.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
       SELECT id, status::text FROM "Project" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
     const toArchive = rows.filter((r) => r.status !== 'ARCHIVED')
@@ -262,8 +316,21 @@ export async function archiveProjects(projectIds: string[]) {
       const u = await tx.project.update({ where: { id: r.id }, data: { status: 'ARCHIVED' }, select: { updatedAt: true } })
       stamps[r.id] = u.updatedAt.toISOString()
     }
-    return { previous: Object.fromEntries(toArchive.map((r) => [r.id, r.status])) as Record<string, string>, stamps }
+    return {
+      archivedIds: toArchive.map((r) => r.id),
+      previous: Object.fromEntries(toArchive.map((r) => [r.id, r.status])) as Record<string, string>,
+      stamps,
+    }
   })
+
+  // Best-effort revoke active share sessions for archived projects
+  for (const pid of result.archivedIds) {
+    await invalidateShareTokensByProject(pid).catch((err) => {
+      logError(`[FOLDERS] Failed to invalidate share sessions after archiving project ${pid}:`, err)
+    })
+  }
+
+  return { previous: result.previous, stamps: result.stamps }
 }
 
 /**

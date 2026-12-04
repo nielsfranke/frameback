@@ -7,14 +7,38 @@ import { logMessage } from '../lib/logging'
 // Cameras embed previews as JPEG or as PPM, which sharp cannot read.
 const READABLE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp']
 
+const RAW_TIMEOUT_MS = 180_000
+const MAX_STDERR_BYTES = 16 * 1024
+
 function run(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('nice', ['-n', '10', command, ...args])
+    const child = spawn('nice', ['-n', '10', command, ...args], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
     let stderr = ''
+    let settled = false
 
-    child.stderr.on('data', chunk => { stderr += chunk.toString() })
-    child.on('error', err => reject(new Error(`Failed to spawn ${command}: ${err.message}`)))
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      child.kill('SIGKILL')
+      reject(new Error(`${command} timed out after ${RAW_TIMEOUT_MS}ms`))
+    }, RAW_TIMEOUT_MS)
+
+    child.stderr.on('data', chunk => {
+      const combined = stderr + chunk.toString()
+      stderr = combined.length > MAX_STDERR_BYTES ? combined.slice(-MAX_STDERR_BYTES) : combined
+    })
+    child.on('error', err => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      reject(new Error(`Failed to spawn ${command}: ${err.message}`))
+    })
     child.on('close', code => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       if (code === 0) resolve()
       else reject(new Error(`${command} exited with code ${code}: ${stderr.trim()}`))
     })

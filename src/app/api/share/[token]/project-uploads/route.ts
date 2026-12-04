@@ -71,7 +71,7 @@ export async function POST(
       return NextResponse.json({ error: 'fileName is required' }, { status: 400 })
     }
 
-    if (!fileSize || typeof fileSize !== 'number' || fileSize <= 0) {
+    if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
       return NextResponse.json({ error: 'Valid fileSize is required' }, { status: 400 })
     }
 
@@ -198,15 +198,23 @@ export async function DELETE(
     }
 
     const upload = await prisma.projectUpload.findFirst({
-      where: { id: uploadId, projectId: project.id, uploadedBySessionId: sessionId },
-      select: { id: true, storagePath: true },
+      where: {
+        id: uploadId,
+        projectId: project.id,
+        uploadedBySessionId: sessionId,
+        uploadCompletedAt: null,
+      },
+      select: { id: true, storagePath: true, thumbnailPath: true },
     })
 
     if (!upload) {
       return NextResponse.json({ error: 'Upload not found' }, { status: 404 })
     }
 
-    await deleteFile(upload.storagePath)
+    await deleteFile(upload.storagePath).catch(() => {})
+    if (upload.thumbnailPath) {
+      await deleteFile(upload.thumbnailPath).catch(() => {})
+    }
     await prisma.projectUpload.delete({ where: { id: upload.id } })
 
     return NextResponse.json({ success: true })

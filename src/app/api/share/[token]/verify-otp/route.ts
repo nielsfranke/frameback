@@ -124,13 +124,14 @@ export async function POST(
       select: {
         id: true,
         title: true,
+        status: true,
         authMode: true,
       },
     })
 
-    if (!project) {
+    if (!project || project.status === 'ARCHIVED') {
       return NextResponse.json(
-  { error: shareMessages.accessDenied || 'Access denied' },
+        { error: shareMessages.accessDenied || 'Access denied' },
         { status: 403 }
       )
     }
@@ -151,31 +152,33 @@ export async function POST(
 
     if (!result.success) {
       const now = Date.now()
-      const existingData = await redisClient.get(rateLimitKey)
-
-      let count = 1
-      let firstAttempt = now
-
-      if (existingData) {
-        const parsed = JSON.parse(existingData)
-        if (now - parsed.firstAttempt > RATE_LIMIT_WINDOW_MS) {
-          count = 1
-          firstAttempt = now
-        } else {
-          count = parsed.count + 1
-          firstAttempt = parsed.firstAttempt
-        }
-      }
-
-      const rateLimitEntry = {
-        count,
-        firstAttempt,
-        lastAttempt: now,
-        lockoutUntil: count >= MAX_FAILED_ATTEMPTS ? now + RATE_LIMIT_WINDOW_MS : undefined
-      }
-
       const ttlSeconds = Math.ceil(RATE_LIMIT_WINDOW_MS / 1000)
-      await redisClient.setex(rateLimitKey, ttlSeconds, JSON.stringify(rateLimitEntry))
+      const count = Number(await redisClient.eval(
+        `local now = tonumber(ARGV[1])
+         local windowMs = tonumber(ARGV[2])
+         local maxAttempts = tonumber(ARGV[3])
+         local ttl = tonumber(ARGV[4])
+         local existing = redis.call('GET', KEYS[1])
+         local count = 1
+         local firstAttempt = now
+         if existing then
+           local ok, prev = pcall(cjson.decode, existing)
+           if ok and prev and prev.firstAttempt and (now - prev.firstAttempt) <= windowMs then
+             count = (prev.count or 0) + 1
+             firstAttempt = prev.firstAttempt
+           end
+         end
+         local entry = { count = count, firstAttempt = firstAttempt, lastAttempt = now }
+         if count >= maxAttempts then entry.lockoutUntil = now + windowMs end
+         redis.call('SETEX', KEYS[1], ttl, cjson.encode(entry))
+         return count`,
+        1,
+        rateLimitKey,
+        String(now),
+        String(RATE_LIMIT_WINDOW_MS),
+        String(MAX_FAILED_ATTEMPTS),
+        String(ttlSeconds)
+      )) || 1
 
       const ipAddress = getClientIpAddress(request)
       await logSecurityEvent({

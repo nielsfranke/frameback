@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireApiAdmin } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
-import { deleteDirectory } from '@/lib/storage'
+import { deleteDirectory, deleteFile } from '@/lib/storage'
 import { z } from 'zod'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
 import { logError } from '@/lib/logging'
@@ -109,7 +109,11 @@ export async function DELETE(
   try {
     const album = await prisma.photoAlbum.findUnique({
       where: { id: albumId },
-      select: { id: true, projectId: true },
+      select: {
+        id: true,
+        projectId: true,
+        photos: { select: { storagePath: true, thumbnailPath: true, previewPath: true } },
+      },
     })
 
     if (!album || album.projectId !== projectId) {
@@ -117,6 +121,18 @@ export async function DELETE(
     }
 
     await prisma.photoAlbum.delete({ where: { id: albumId } })
+
+    // Explicitly delete each photo's stored objects before directory sweep (works even without S3 ListBucket)
+    for (const photo of album.photos) {
+      for (const p of [photo.storagePath, photo.thumbnailPath, photo.previewPath]) {
+        if (!p) continue
+        try {
+          await deleteFile(p)
+        } catch (storageError) {
+          logError(`Error deleting photo file ${p}:`, storageError)
+        }
+      }
+    }
 
     // Remove album files (originals + thumbnails) from storage
     try {

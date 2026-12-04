@@ -299,6 +299,26 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    // Validate parentId belongs to the same project/video, is top-level, and is not deleted
+    if (parentId) {
+      const parentComment = await prisma.comment.findUnique({
+        where: { id: parentId },
+        select: { id: true, projectId: true, videoId: true, parentId: true, deletedAt: true },
+      })
+      if (
+        !parentComment ||
+        parentComment.projectId !== projectId ||
+        parentComment.videoId !== videoId ||
+        parentComment.parentId !== null ||
+        parentComment.deletedAt !== null
+      ) {
+        return NextResponse.json(
+          { error: commentsMessages.invalidParentComment || 'Invalid parent comment' },
+          { status: 400 }
+        )
+      }
+    }
+
     // If version is omitted, infer from current video record
     const finalVideoVersion = videoVersion || video.version
 

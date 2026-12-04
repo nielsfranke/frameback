@@ -19,6 +19,24 @@ export async function revokeToken(token: string, expiresIn: number): Promise<voi
   await redis.setex(key, expiresIn, Date.now().toString())
 }
 
+/**
+ * Atomically claim (revoke) a token on first use using SET ... NX.
+ * Returns true if this caller claimed the token; false if it was already revoked.
+ */
+export async function claimTokenRevocation(token: string, expiresIn: number): Promise<boolean> {
+  const redis = getRedis()
+  const tokenParts = token.split('.')
+  const signature = tokenParts[tokenParts.length - 1]
+  const key = `blacklist:token:${signature}`
+
+  if (!Number.isFinite(expiresIn) || expiresIn <= 0) {
+    return false
+  }
+
+  const res = await redis.set(key, Date.now().toString(), 'EX', expiresIn, 'NX')
+  return res === 'OK'
+}
+
 /** Check if a token has been revoked. Throws if Redis is unavailable (fail closed). */
 export async function isTokenRevoked(token: string): Promise<boolean> {
   const redis = getRedis()

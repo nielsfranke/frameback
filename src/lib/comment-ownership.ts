@@ -13,7 +13,7 @@ import type { NextRequest, NextResponse } from 'next/server'
 import { hashViewerKey } from './review'
 
 const ONE_YEAR = 60 * 60 * 24 * 365
-const secureMode = () => process.env.HTTPS_ENABLED === 'true'
+const secureMode = () => process.env.HTTPS_ENABLED === 'true' || process.env.HTTPS_ENABLED === '1'
 /**
  * Under HTTPS the cookie uses the __Host- prefix: the browser then enforces Secure,
  * Path=/ and no Domain attribute, so a sibling subdomain cannot plant or overwrite it.

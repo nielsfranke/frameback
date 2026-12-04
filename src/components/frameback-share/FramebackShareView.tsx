@@ -760,7 +760,7 @@ export default function FramebackShareView({
               {isOld && <p className="mb-2.5 flex items-center gap-2 rounded-lg bg-muted p-2.5 text-xs text-muted-foreground"><Layers className="h-4 w-4" />{t('filesOfOld', { n: selected.version })}</p>}
               <FileRow icon={<Film className="h-4 w-4" />} title={t('finalVideo')} sub={finalAvailable ? selected.originalFileName : lockReason}
                 locked={!finalAvailable} onDownload={() => tokenDownload(`/api/videos/${selected.id}/download-token`)} t={t} />
-              {urlsReady && urls?.stream && (
+              {urlsReady && urls?.stream && project.allowAssetDownload && !project.isGuest && (
                 <FileRow icon={<Film className="h-4 w-4" />} title={selected.approved ? t('previewClean') : t('previewWatermark')} sub={t('previewSub')}
                   onDownload={() => download(`${urls.stream}${urls.stream.includes('?') ? '&' : '?'}download=true`)} t={t} />
               )}

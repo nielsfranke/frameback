@@ -5,6 +5,7 @@ import { logError, logMessage } from './logging'
 import { getClientIpAddress } from './utils'
 import { getClientSessionTimeoutSeconds, getDownloadLinkSettings } from './settings'
 import { getRedis } from './redis'
+import { isShareAccessRevoked } from './session-invalidation'
 
 type CachedValue<T> = { value: T; expiresAt: number; version?: string }
 type SecuritySettingsResult = {
@@ -44,6 +45,14 @@ interface VideoAccessToken {
   ipAddress: string
   createdAt: number
   isAdmin: boolean
+  purpose?: 'stream' | 'download'
+  isGuest?: boolean
+  boundAssetId?: string
+}
+
+export interface VideoAccessTokenOptions {
+  isGuest?: boolean
+  boundAssetId?: string
 }
 
 /**
@@ -57,11 +66,14 @@ export async function generateVideoAccessToken(
   request: NextRequest,
   sessionId: string,
   /** Download links need to outlive the client session — see getDownloadLinkSettings */
-  purpose: 'stream' | 'download' = 'stream'
+  purpose: 'stream' | 'download' = 'stream',
+  options: VideoAccessTokenOptions = {}
 ): Promise<string> {
   const redis = getRedis()
+  const isGuest = options.isGuest === true
+  const boundAssetId = options.boundAssetId
 
-  const cacheKey = `video_token_cache:${sessionId}:${videoId}:${quality}:${purpose}`
+  const cacheKey = `video_token_cache:${sessionId}:${videoId}:${quality}:${purpose}:${isGuest ? 'g' : 'u'}:${boundAssetId || ''}`
   const cachedToken = await redis.get(cacheKey)
 
   if (cachedToken) {
@@ -82,6 +94,9 @@ export async function generateVideoAccessToken(
     ipAddress,
     createdAt: Date.now(),
     isAdmin: sessionId.startsWith('admin:'),
+    purpose,
+    isGuest,
+    ...(boundAssetId ? { boundAssetId } : {}),
   }
 
   const ttlSeconds = purpose === 'download'
@@ -157,6 +172,14 @@ export async function verifyVideoAccessToken(
 
       return null
     }
+
+    if (await isShareAccessRevoked({
+      sessionId: tokenData.sessionId,
+      projectId: tokenData.projectId,
+      issuedAtMs: tokenData.createdAt,
+    })) {
+      return null
+    }
   }
 
   tokenVerificationCache.set(cacheKey, {
@@ -189,11 +212,16 @@ export async function detectHotlinking(
   if (referer && host) {
     try {
       const refererUrl = new URL(referer)
-      const refererHost = refererUrl.hostname
+      const refererHost = refererUrl.hostname.toLowerCase()
+      const normalizedAppHost = host.split(':')[0].toLowerCase()
 
-      if (host && !refererHost.includes(host) && !host.includes(refererHost)) {
+      if (normalizedAppHost && refererHost !== normalizedAppHost) {
         const blockedDomains = await getBlockedDomains()
-        if (blockedDomains.some(domain => refererHost.includes(domain))) {
+        const isBlocked = blockedDomains.some((raw) => {
+          const domain = raw.toLowerCase().trim()
+          return domain.length > 0 && (refererHost === domain || refererHost.endsWith(`.${domain}`))
+        })
+        if (isBlocked) {
           return {
             isHotlinking: true,
             reason: `Blocked domain: ${refererHost}`,

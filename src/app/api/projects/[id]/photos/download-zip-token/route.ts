@@ -91,10 +91,13 @@ export async function POST(
     }
 
     // Verify the requested scope resolves to at least one completed photo
-    if (parsed.data.scope === 'selection') {
+    const uniquePhotoIds = parsed.data.scope === 'selection'
+      ? Array.from(new Set(parsed.data.photoIds))
+      : undefined
+    if (parsed.data.scope === 'selection' && uniquePhotoIds) {
       const count = await prisma.photo.count({
         where: {
-          id: { in: parsed.data.photoIds },
+          id: { in: uniquePhotoIds },
           albumId: parsed.data.albumId,
           album: { projectId },
           uploadCompletedAt: { not: null },
@@ -103,7 +106,7 @@ export async function POST(
       if (count === 0) {
         return NextResponse.json({ error: photoMessages.noPhotosFound || 'No photos found' }, { status: 404 })
       }
-      if (count !== parsed.data.photoIds.length) {
+      if (count !== uniquePhotoIds.length) {
         return NextResponse.json({ error: photoMessages.somePhotosInvalid || 'Some photos are invalid' }, { status: 400 })
       }
     } else if (parsed.data.scope === 'album') {

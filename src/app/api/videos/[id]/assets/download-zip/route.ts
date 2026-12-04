@@ -108,17 +108,41 @@ export async function POST(
       zlib: { level: 6 }, // Compression level
     })
 
-    // Handle archive errors
+    // Handle archive errors without throwing inside an EventEmitter callback (which crashes Node)
     archive.on('error', (err) => {
       logError('Archive error:', err)
-      throw err
+      archive.destroy(err)
     })
+
+    const usedNames = new Set<string>()
+    const uniqueEntryName = (rawName: string, fallback: string): string => {
+      const safe = rawName
+        .replace(/[\x00/\\:]/g, '_')
+        .replace(/^\.+/, '')
+        .replace(/\.\./g, '_')
+        .trim() || fallback
+      if (!usedNames.has(safe)) {
+        usedNames.add(safe)
+        return safe
+      }
+      const dot = safe.lastIndexOf('.')
+      const base = dot > 0 ? safe.slice(0, dot) : safe
+      const ext = dot > 0 ? safe.slice(dot) : ''
+      let counter = 1
+      let candidate = `${base}_${counter}${ext}`
+      while (usedNames.has(candidate)) {
+        counter += 1
+        candidate = `${base}_${counter}${ext}`
+      }
+      usedNames.add(candidate)
+      return candidate
+    }
 
     // Add files to archive
     for (const asset of assets) {
       try {
         const fileStream = await downloadFile(asset.storagePath)
-        archive.append(fileStream, { name: asset.fileName })
+        archive.append(fileStream, { name: uniqueEntryName(asset.fileName, `asset_${asset.id}`) })
       } catch (error) {
         logError(`Error adding file ${asset.fileName} to archive:`, error)
         // Continue with other files
@@ -126,7 +150,7 @@ export async function POST(
     }
 
     // Finalize archive
-    archive.finalize()
+    void archive.finalize()
 
     // Create readable stream from archive
     const readableStream = Readable.toWeb(archive as any) as ReadableStream

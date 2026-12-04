@@ -57,8 +57,15 @@ export async function clearAllRateLimits(): Promise<number> {
  * @param projectId - The project ID to invalidate sessions for
  * @returns Number of sessions invalidated
  */
+const REVOCATION_TTL_SECONDS = 30 * 24 * 60 * 60 // 30 days
+const TOKEN_REV_VERSION_KEY = 'video_token_rev_version'
+
 export async function invalidateShareTokensByProject(projectId: string): Promise<number> {
   try {
+    const redis = getRedis()
+    await redis.setex(`revoked:share_project:${projectId}`, REVOCATION_TTL_SECONDS, Date.now().toString())
+    await redis.incr(TOKEN_REV_VERSION_KEY)
+
     const sessions = await prisma.sharePageAccess.findMany({
       where: { projectId },
       select: { sessionId: true },
@@ -66,7 +73,7 @@ export async function invalidateShareTokensByProject(projectId: string): Promise
     })
 
     const invalidated = await revokeShareSessions(sessions.map((session) => session.sessionId))
-    logMessage(`[SESSION_INVALIDATION] Invalidated ${invalidated} share sessions for project ${projectId}`)
+    logMessage(`[SESSION_INVALIDATION] Invalidated share tokens for project ${projectId} (${invalidated} tracked sessions)`)
     return invalidated
   } catch (error) {
     logError('[SESSION_INVALIDATION] Error invalidating share sessions:', error)
@@ -86,13 +93,17 @@ export async function invalidateShareTokensByProject(projectId: string): Promise
  */
 export async function invalidateAllShareSessions(): Promise<number> {
   try {
+    const redis = getRedis()
+    await redis.setex('revoked:share_global', REVOCATION_TTL_SECONDS, Date.now().toString())
+    await redis.incr(TOKEN_REV_VERSION_KEY)
+
     const sessions = await prisma.sharePageAccess.findMany({
       select: { sessionId: true },
       distinct: ['sessionId']
     })
 
     const invalidated = await revokeShareSessions(sessions.map((session) => session.sessionId))
-    logMessage(`[SESSION_INVALIDATION] Invalidated ALL ${invalidated} share sessions globally`)
+    logMessage(`[SESSION_INVALIDATION] Invalidated ALL share sessions globally (${invalidated} tracked sessions)`)
     return invalidated
   } catch (error) {
     logError('[SESSION_INVALIDATION] Error invalidating all share sessions:', error)
@@ -113,6 +124,73 @@ export async function isShareSessionRevoked(sessionId: string): Promise<boolean>
   } catch (error) {
     logError('[SESSION_INVALIDATION] Error checking session revocation:', error)
     return true // Fail closed: deny access if Redis is unavailable
+  }
+}
+
+/**
+ * Check session, project, global and optional email revocation timestamps in one Redis round-trip.
+ * Works reliably even when analytics tracking (`SharePageAccess`) is disabled.
+ */
+export async function isShareAccessRevoked(params: {
+  sessionId?: string
+  projectId?: string
+  issuedAtMs?: number
+  email?: string
+}): Promise<boolean> {
+  try {
+    const redis = getRedis()
+    const keys: string[] = []
+    const kinds: Array<'session' | 'ts'> = []
+
+    if (params.sessionId) {
+      keys.push(`revoked:share_session:${params.sessionId}`)
+      kinds.push('session')
+    }
+    if (params.projectId) {
+      keys.push(`revoked:share_project:${params.projectId}`)
+      kinds.push('ts')
+    }
+    keys.push('revoked:share_global')
+    kinds.push('ts')
+
+    if (params.email) {
+      keys.push(`revoked:email:${params.email.trim().toLowerCase()}`)
+      kinds.push('ts')
+    }
+
+    const values = await redis.mget(...keys)
+    for (let i = 0; i < values.length; i++) {
+      const val = values[i]
+      if (!val) continue
+      if (kinds[i] === 'session') return true
+      const revokedAtMs = parseInt(val, 10)
+      if (!Number.isFinite(revokedAtMs)) return true
+      if (params.issuedAtMs === undefined || params.issuedAtMs < revokedAtMs) {
+        return true
+      }
+    }
+    return false
+  } catch (error) {
+    logError('[SESSION_INVALIDATION] Error checking share access revocation:', error)
+    return true // Fail closed
+  }
+}
+
+/**
+ * Check whether an email's sessions (e.g. client portal) were revoked after `issuedAtMs`.
+ */
+export async function isEmailSessionRevoked(email: string, issuedAtMs?: number): Promise<boolean> {
+  try {
+    const redis = getRedis()
+    const val = await redis.get(`revoked:email:${email.trim().toLowerCase()}`)
+    if (!val) return false
+    const revokedAtMs = parseInt(val, 10)
+    if (!Number.isFinite(revokedAtMs)) return true
+    if (issuedAtMs === undefined) return true
+    return issuedAtMs < revokedAtMs
+  } catch (error) {
+    logError('[SESSION_INVALIDATION] Error checking email revocation:', error)
+    return true // Fail closed
   }
 }
 
@@ -148,6 +226,10 @@ export async function invalidateAdminSessions(userId: string): Promise<void> {
  */
 export async function invalidateSessionsByEmail(email: string): Promise<number> {
   try {
+    const redis = getRedis()
+    await redis.setex(`revoked:email:${email.trim().toLowerCase()}`, REVOCATION_TTL_SECONDS, Date.now().toString())
+    await redis.incr(TOKEN_REV_VERSION_KEY)
+
     const sessions = await prisma.sharePageAccess.findMany({
       where: {
         email: {
@@ -160,7 +242,7 @@ export async function invalidateSessionsByEmail(email: string): Promise<number> 
     })
 
     const invalidated = await revokeShareSessions(sessions.map((session) => session.sessionId))
-    logMessage(`[SESSION_INVALIDATION] Invalidated ${invalidated} sessions for email ${email}`)
+    logMessage(`[SESSION_INVALIDATION] Invalidated sessions for email ${email} (${invalidated} tracked sessions)`)
     return invalidated
   } catch (error) {
     logError('[SESSION_INVALIDATION] Error invalidating sessions by email:', error)

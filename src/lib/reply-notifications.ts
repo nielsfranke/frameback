@@ -17,7 +17,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { prisma } from './db'
 import { getRedis } from './redis'
 import { isSmtpConfigured } from './settings'
-import { sendCommentNotificationEmail } from './email'
+import { getRecipientLocale, sendCommentNotificationEmail } from './email'
 import { generateShareUrl } from './url'
 import { logError, logMessage } from './logging'
 
@@ -54,15 +54,24 @@ export function readReplyUnsubscribeToken(token: string): { projectId: string; e
 export async function notifyReplyAuthor(params: {
   parentId: string
   reply: { id: string; content: string; authorName?: string | null; timecode?: string | null }
-  project: { id: string; title: string; slug: string; clientNotificationSchedule?: string | null }
+  project: { id: string; title: string; slug: string; clientNotificationSchedule?: string | null; photoOnlyShare?: boolean }
   video: { name: string; versionLabel: string; fps?: number | null } | null
 }) {
+  if (params.project.photoOnlyShare) return
   const parent = await prisma.comment.findUnique({
     where: { id: params.parentId },
-    select: { authorEmail: true, authorName: true, notifyReplies: true, isInternal: true, deletedAt: true, projectId: true },
+    select: {
+      authorEmail: true,
+      authorName: true,
+      notifyReplies: true,
+      isInternal: true,
+      deletedAt: true,
+      projectId: true,
+      project: { select: { photoOnlyShare: true } },
+    },
   })
   if (!parent || parent.isInternal || parent.deletedAt || !parent.notifyReplies || !parent.authorEmail) return
-  if (parent.projectId !== params.project.id) return
+  if (parent.projectId !== params.project.id || parent.project.photoOnlyShare) return
   const email = parent.authorEmail.toLowerCase()
 
   // Regular recipients with notifications already get the normal comment mail
@@ -87,6 +96,9 @@ export async function notifyReplyAuthor(params: {
   const count = await redis.incr(capKey)
   if (count === 1) await redis.expire(capKey, 2 * 86400)
   if (count > PROJECT_DAILY_CAP) {
+    // Release throttle and decrement cap so a capped-out attempt never locks the recipient for days
+    await redis.del(throttleKey).catch(() => {})
+    await redis.decr(capKey).catch(() => {})
     logMessage(`[REPLY-MAIL] daily cap reached for ${params.project.title}`)
     return
   }
@@ -107,14 +119,17 @@ export async function notifyReplyAuthor(params: {
       commentId: params.reply.id,
       shareUrl,
       unsubscribeUrl,
+      locale: await getRecipientLocale(email),
     })
     if (!result.success) {
       logError('[REPLY-MAIL] send failed:', result.error)
-      await redis.del(throttleKey) // a failed send must not block the next reply mail for days
+      await redis.del(throttleKey).catch(() => {})
+      await redis.decr(capKey).catch(() => {})
     }
   } catch (error) {
     logError('[REPLY-MAIL] send failed:', error)
     await redis.del(throttleKey).catch(() => {})
+    await redis.decr(capKey).catch(() => {})
   }
 }
 

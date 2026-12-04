@@ -4,6 +4,7 @@ import { verifyProjectAccess } from '@/lib/project-access'
 import { generateVideoAccessToken } from '@/lib/video-access'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
 import { logError } from '@/lib/logging'
+import { rateLimit } from '@/lib/rate-limit'
 
 
 /**
@@ -14,6 +15,13 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string; assetId: string }> }
 ) {
+  const rl = await rateLimit(request, {
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Too many requests. Please slow down.',
+  }, 'asset-download-token')
+  if (rl) return rl
+
   try {
     const locale = await getConfiguredLocale()
     const messages = await loadLocaleMessages(locale)
@@ -78,7 +86,8 @@ export async function POST(
       }
     }
 
-    // Generate video access token (we use video access tokens for assets too); tag admin sessions
+    // Generate video access token bound strictly to this assetId so it cannot be reused
+    // to download the original video or a different asset.
     const sessionId = accessCheck.shareTokenSessionId || (accessCheck.isAdmin ? `admin:${Date.now()}` : `guest:${Date.now()}`)
     const token = await generateVideoAccessToken(
       videoId,
@@ -86,7 +95,8 @@ export async function POST(
       'original',
       request,
       sessionId,
-      'download'
+      'download',
+      { boundAssetId: assetId }
     )
 
     // Return download URL with asset ID parameter

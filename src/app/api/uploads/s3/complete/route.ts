@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { isS3Mode } from '@/lib/storage'
-import { s3CompleteMultipartUpload } from '@/lib/s3-storage'
-import { sanitizeContentType } from '@/lib/file-validation'
+import { s3CompleteMultipartUpload, s3DeleteFile, s3GetFileSize } from '@/lib/s3-storage'
 import { verifyS3UploadAccess } from '@/lib/s3-upload-auth'
 import { videoQueue, getAssetQueue, getProjectUploadQueue, getPhotoQueue } from '@/lib/queue'
 import { logError, logMessage } from '@/lib/logging'
@@ -102,53 +101,58 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Derive S3 key from DB (never trust client-supplied key) ───────────────
-    // Auth helper already resolved s3Key. For videos, re-check status (TOCTOU guard).
-    let s3Key = authResult.s3Key
+    // Use the single validated target returned by verifyS3UploadAccess so auth
+    // and completion can never diverge on target precedence.
+    const target = authResult.target
+    const s3Key = authResult.s3Key
     let dbVideo: { id: string; originalStoragePath: string; projectId: string; status: string } | null = null
     let dbAsset: { id: string; storagePath: string; category: string | null } | null = null
     let dbProjectUpload: { id: string; storagePath: string; projectId: string; fileName: string; uploadedByName: string | null; uploadedByEmail: string | null } | null = null
     let dbPhoto: { id: string; storagePath: string } | null = null
 
-    if (videoId) {
+    if (target.kind === 'video') {
       const video = await prisma.video.findUnique({
-        where: { id: videoId },
+        where: { id: target.id },
         select: { id: true, originalStoragePath: true, projectId: true, status: true },
       })
       if (!video) return NextResponse.json({ error: 'Video record not found' }, { status: 404 })
       if (video.status !== 'UPLOADING') {
         return NextResponse.json({ error: 'Video is no longer in UPLOADING state' }, { status: 409 })
       }
-      s3Key = video.originalStoragePath
       dbVideo = video
-    } else if (assetId) {
-      dbAsset = await prisma.videoAsset.findUnique({
-        where: { id: assetId },
-        select: { id: true, storagePath: true, category: true },
+    } else if (target.kind === 'asset') {
+      const asset = await prisma.videoAsset.findUnique({
+        where: { id: target.id },
+        select: { id: true, storagePath: true, category: true, uploadCompletedAt: true },
       })
-      if (!dbAsset) return NextResponse.json({ error: 'Asset record not found' }, { status: 404 })
-    } else if (photoId) {
-      dbPhoto = await prisma.photo.findUnique({
-        where: { id: photoId },
-        select: { id: true, storagePath: true },
+      if (!asset) return NextResponse.json({ error: 'Asset record not found' }, { status: 404 })
+      if (asset.uploadCompletedAt !== null) {
+        return NextResponse.json({ error: 'Asset upload has already been completed' }, { status: 409 })
+      }
+      dbAsset = asset
+    } else if (target.kind === 'photo') {
+      const photo = await prisma.photo.findUnique({
+        where: { id: target.id },
+        select: { id: true, storagePath: true, uploadCompletedAt: true },
       })
-      if (!dbPhoto) return NextResponse.json({ error: 'Photo record not found' }, { status: 404 })
+      if (!photo) return NextResponse.json({ error: 'Photo record not found' }, { status: 404 })
+      if (photo.uploadCompletedAt !== null) {
+        return NextResponse.json({ error: 'Photo upload has already been completed' }, { status: 409 })
+      }
+      dbPhoto = photo
     } else {
       const pu = await prisma.projectUpload.findUnique({
-        where: { id: projectUploadId! },
-        select: { id: true, storagePath: true, projectId: true, fileName: true, uploadedByName: true, uploadedByEmail: true },
+        where: { id: target.id },
+        select: { id: true, storagePath: true, projectId: true, fileName: true, uploadedByName: true, uploadedByEmail: true, uploadCompletedAt: true },
       })
       if (!pu) return NextResponse.json({ error: 'Upload record not found' }, { status: 404 })
+      if (pu.uploadCompletedAt !== null) {
+        return NextResponse.json({ error: 'Upload has already been completed' }, { status: 409 })
+      }
       dbProjectUpload = pu
     }
 
     // ── Complete the multipart upload on S3 ────────────────────────────────────
-    // ETags must be quoted per HTTP/S3 spec. The browser client strips quotes
-    // from the ETag header value, so re-add them if missing.
-    //
-    // CRITICAL: S3's CompleteMultipartUpload requires Parts in ascending
-    // PartNumber order. The client uploads parts via a worker pool that
-    // finishes them in non-deterministic order, so we MUST sort here. The SDK
-    // does not sort for us: unsorted parts return InvalidPartOrder.
     const completedParts: CompletedPart[] = parts
       .map((p) => ({
         PartNumber: p.partNumber,
@@ -156,18 +160,40 @@ export async function POST(request: NextRequest) {
       }))
       .sort((a, b) => (a.PartNumber ?? 0) - (b.PartNumber ?? 0))
 
-    // CompleteMultipartUpload validates that every part is present and assembles
-    // the object atomically.
     await s3CompleteMultipartUpload(s3Key, uploadId, completedParts)
 
-    logMessage(`[S3 COMPLETE] Multipart upload complete for key: ${s3Key}`)
+    // Verify actual uploaded object size against maxUploadSizeGB (never trust client fileSize)
+    const appSettings = await prisma.settings.findUnique({
+      where: { id: 'default' },
+      select: { maxUploadSizeGB: true },
+    })
+    const maxUploadSizeGB = appSettings?.maxUploadSizeGB ?? 1
+    const maxUploadSizeBytes = maxUploadSizeGB * 1024 * 1024 * 1024
+    const actualSize = await s3GetFileSize(s3Key)
+    if (actualSize === null || actualSize <= 0) {
+      await s3DeleteFile(s3Key).catch(() => {})
+      return NextResponse.json({ error: 'Uploaded object not found or empty' }, { status: 400 })
+    }
+    if (actualSize > maxUploadSizeBytes) {
+      await s3DeleteFile(s3Key).catch(() => {})
+      return NextResponse.json(
+        { error: `Upload exceeds maximum allowed size of ${maxUploadSizeGB} GB` },
+        { status: 413 }
+      )
+    }
 
-    // ── Update DB and trigger worker (mirrors TUS onUploadFinish) ─────────────
+    logMessage(`[S3 COMPLETE] Multipart upload complete for key: ${s3Key} (${actualSize} bytes)`)
+
+    // ── Update DB atomically and trigger worker (mirrors TUS onUploadFinish) ─
+    // Never trust client-supplied contentType; keep application/octet-stream until worker verifies magic bytes.
     if (dbVideo) {
-      await prisma.video.update({
-        where: { id: dbVideo.id },
-        data: { status: 'PROCESSING', processingProgress: 0 },
+      const updated = await prisma.video.updateMany({
+        where: { id: dbVideo.id, status: 'UPLOADING' },
+        data: { status: 'PROCESSING', processingProgress: 0, originalFileSize: BigInt(actualSize) },
       })
+      if (updated.count === 0) {
+        return NextResponse.json({ error: 'Video is no longer in UPLOADING state' }, { status: 409 })
+      }
 
       await videoQueue.add('process-video', {
         videoId: dbVideo.id,
@@ -177,16 +203,17 @@ export async function POST(request: NextRequest) {
 
       logMessage(`[S3 COMPLETE] Video ${dbVideo.id} queued for processing`)
     } else if (dbAsset) {
-      const actualFileType = sanitizeContentType(contentType)
-
-      await prisma.videoAsset.update({
-        where: { id: dbAsset.id },
+      const updated = await prisma.videoAsset.updateMany({
+        where: { id: dbAsset.id, uploadCompletedAt: null },
         data: {
-          fileType: actualFileType,
-          fileSize: BigInt(fileSize),
+          fileType: 'application/octet-stream',
+          fileSize: BigInt(actualSize),
           uploadCompletedAt: new Date(),
         },
       })
+      if (updated.count === 0) {
+        return NextResponse.json({ error: 'Asset upload has already been completed' }, { status: 409 })
+      }
 
       const assetQueue = getAssetQueue()
       await assetQueue.add('process-asset', {
@@ -197,16 +224,17 @@ export async function POST(request: NextRequest) {
 
       logMessage(`[S3 COMPLETE] Asset ${dbAsset.id} queued for processing`)
     } else if (dbPhoto) {
-      const actualFileType = sanitizeContentType(contentType)
-
-      await prisma.photo.update({
-        where: { id: dbPhoto.id },
+      const updated = await prisma.photo.updateMany({
+        where: { id: dbPhoto.id, uploadCompletedAt: null },
         data: {
-          fileType: actualFileType,
-          fileSize: BigInt(fileSize),
+          fileType: 'application/octet-stream',
+          fileSize: BigInt(actualSize),
           uploadCompletedAt: new Date(),
         },
       })
+      if (updated.count === 0) {
+        return NextResponse.json({ error: 'Photo upload has already been completed' }, { status: 409 })
+      }
 
       const photoQueue = getPhotoQueue()
       await photoQueue.add('process-photo', {
@@ -216,16 +244,17 @@ export async function POST(request: NextRequest) {
 
       logMessage(`[S3 COMPLETE] Photo ${dbPhoto.id} queued for processing`)
     } else if (dbProjectUpload) {
-      const actualFileType = sanitizeContentType(contentType)
-
-      await prisma.projectUpload.update({
-        where: { id: dbProjectUpload.id },
+      const updated = await prisma.projectUpload.updateMany({
+        where: { id: dbProjectUpload.id, uploadCompletedAt: null },
         data: {
-          fileType: actualFileType,
-          fileSize: BigInt(fileSize),
+          fileType: 'application/octet-stream',
+          fileSize: BigInt(actualSize),
           uploadCompletedAt: new Date(),
         },
       })
+      if (updated.count === 0) {
+        return NextResponse.json({ error: 'Upload has already been completed' }, { status: 409 })
+      }
 
       const projectUploadQueue = getProjectUploadQueue()
       await projectUploadQueue.add('process-upload', {

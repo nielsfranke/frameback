@@ -109,11 +109,37 @@ export async function GET(
       if (thumb && !upload.thumbnailPath) {
         return NextResponse.json({ error: 'No thumbnail available' }, { status: 404 })
       }
+      const SAFE_INLINE_TYPES = new Set([
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+        'video/mp4',
+        'video/webm',
+        'video/quicktime',
+        'audio/mpeg',
+        'audio/mp4',
+        'audio/wav',
+        'audio/ogg',
+        'audio/flac',
+        'audio/aac',
+        'audio/webm',
+        'text/plain',
+      ])
+      const rawType = (upload.fileType || '').toLowerCase().split(';')[0].trim()
+      const canServeInline = thumb || SAFE_INLINE_TYPES.has(rawType)
+      const servedType = thumb
+        ? 'image/webp'
+        : canServeInline
+          ? rawType
+          : 'application/octet-stream'
+
       const fileStream = await downloadFile(thumb ? upload.thumbnailPath! : upload.storagePath)
       const webStream = Readable.toWeb(fileStream as any) as ReadableStream
       const headers: Record<string, string> = {
-        'Content-Type': thumb ? 'image/webp' : (upload.fileType || 'application/octet-stream'),
-        'Content-Disposition': 'inline',
+        'Content-Type': servedType,
+        'Content-Disposition': canServeInline ? 'inline' : `attachment; filename="${safeFileName}"`,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
         'Cache-Control': 'private, max-age=300',
         'X-Content-Type-Options': 'nosniff',
       }
@@ -156,6 +182,8 @@ export async function GET(
         'Content-Type': upload.fileType || 'application/octet-stream',
         'Content-Length': upload.fileSize.toString(),
         'Content-Disposition': `attachment; filename="${safeFileName}"`,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',
       },
     })

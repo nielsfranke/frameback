@@ -63,14 +63,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const tooFast = await checkPollRate(deviceCode)
-    if (tooFast) {
-      return NextResponse.json(
-        { error: 'slow_down', interval: 10 },
-        { status: 400 }
-      )
-    }
-
+    // Check code existence before writing poll-rate keys to prevent unauthenticated Redis flooding
     const codeData = await getDeviceCodeStatus(deviceCode)
 
     if (!codeData) {
@@ -83,6 +76,14 @@ export async function POST(request: NextRequest) {
     if (codeData.clientId !== clientId) {
       return NextResponse.json(
         { error: 'invalid_client' },
+        { status: 400 }
+      )
+    }
+
+    const tooFast = await checkPollRate(deviceCode)
+    if (tooFast) {
+      return NextResponse.json(
+        { error: 'slow_down', interval: 10 },
         { status: 400 }
       )
     }
@@ -127,7 +128,7 @@ export async function POST(request: NextRequest) {
           select: { id: true, email: true, name: true, role: true },
         })
 
-        if (!user) {
+        if (!user || user.role !== 'ADMIN') {
           return NextResponse.json(
             { error: 'access_denied' },
             { status: 400 }

@@ -148,6 +148,7 @@ model Project {
 
   @@index([clientCompanyId])
   @@index([folderId])
+  @@index([status, dueDate])
 }
 
 enum ProjectStatus {
@@ -232,6 +233,9 @@ model Video {
   @@unique([groupId, version])
   @@index([projectId, version])
   @@index([projectId, name])
+  @@index([status])
+  @@index([status, createdAt])
+  @@index([projectId, createdAt])
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +325,7 @@ model ReviewDecision {
   comments       ReviewDecisionComment[]
 
   @@index([videoId])
+  @@index([videoId, createdAt])
   @@index([requestId])
 }
 
@@ -390,6 +395,7 @@ model VideoAsset {
   @@index([videoId, category])
   @@index([videoId, uploadCompletedAt])
   @@index([videoId, uploadedBySessionId])
+  @@index([uploadCompletedAt, createdAt])
   @@index([commentId])
 }
 
@@ -418,6 +424,7 @@ model ProjectUpload {
   @@index([projectId])
   @@index([projectId, createdAt])
   @@index([projectId, uploadCompletedAt])
+  @@index([uploadCompletedAt, createdAt])
   @@index([uploadedBySessionId])
 }
 
@@ -466,6 +473,7 @@ model Photo {
 
   @@index([albumId])
   @@index([albumId, uploadCompletedAt])
+  @@index([uploadCompletedAt, createdAt])
 }
 
 enum VideoStatus {
@@ -522,6 +530,7 @@ model Comment {
   revisions CommentRevision[]
 
   @@index([projectId])
+  @@index([projectId, createdAt])
   @@index([videoId])
   @@index([parentId])
   @@index([userId])
@@ -946,7 +955,7 @@ model ClientContact {
 }
 
 
-/// Frameback: studio-only folders. One level for now (CHECK parentId IS NULL).
+/// Frameback: studio-only nested folders (up to 4 levels deep).
 model Folder {
   id        String   @id @default(cuid())
   name      String

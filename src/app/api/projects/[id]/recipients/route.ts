@@ -71,6 +71,13 @@ export async function POST(
     return authResult
   }
 
+  const rl = await rateLimit(request, {
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: recipientMessages.tooManyRequests || 'Too many requests. Please slow down.',
+  }, 'project-recipients-post')
+  if (rl) return rl
+
   try {
     const { id: projectId } = await params
     const body = await request.json()

@@ -2,57 +2,60 @@ import fs from 'fs'
 import path from 'path'
 import { prisma } from './db'
 import { logError, logMessage } from './logging'
-import { isS3Mode } from './storage'
+import { isS3Mode, getTusUploadDir } from './storage'
 import { s3AbortIncompleteMultipartUploadsOlderThan } from './s3-storage'
 
-const TUS_UPLOAD_DIR = '/tmp/vitransfer-tus-uploads'
+const LEGACY_TUS_UPLOAD_DIR = '/tmp/vitransfer-tus-uploads'
 const MAX_AGE_HOURS = 24 // Remove files older than 24 hours
 const INCOMPLETE_S3_MULTIPART_MAX_AGE_HOURS = 24
 
-/**
- * Clean up orphaned upload files
- * This should be run periodically (e.g., via cron job)
- */
-export async function cleanupOrphanedUploads() {
-  if (!fs.existsSync(TUS_UPLOAD_DIR)) {
+function cleanupTusDirectory(dir: string) {
+  if (!fs.existsSync(dir)) {
     return
   }
 
   try {
-    const files = fs.readdirSync(TUS_UPLOAD_DIR)
+    const files = fs.readdirSync(dir)
     const now = Date.now()
-    let cleanedCount = 0
-    let skippedCount = 0
 
     for (const file of files) {
       try {
-        const filePath = path.join(TUS_UPLOAD_DIR, file)
+        const filePath = path.join(dir, file)
         const stats = fs.statSync(filePath)
 
         if (!stats.isFile()) {
           continue
         }
 
-        const ageMs = now - stats.mtimeMs
-        const ageHours = ageMs / (1000 * 60 * 60)
+        const ageHours = (now - stats.mtimeMs) / (1000 * 60 * 60)
 
         if (ageHours > MAX_AGE_HOURS) {
           fs.unlinkSync(filePath)
-          cleanedCount++
 
-          const infoPath = `${filePath}.info`
-          if (fs.existsSync(infoPath)) {
-            fs.unlinkSync(infoPath)
+          // @tus/file-store v2 writes .json sidecars; also clean legacy .info sidecars
+          for (const sidecar of [`${filePath}.json`, `${filePath}.info`]) {
+            if (fs.existsSync(sidecar)) {
+              fs.unlinkSync(sidecar)
+            }
           }
-        } else {
-          skippedCount++
         }
       } catch (error) {
         logError(`[Upload Cleanup] Error processing file ${file}:`, error)
       }
     }
   } catch (error) {
-    logError('[Upload Cleanup] Error during cleanup:', error)
+    logError(`[Upload Cleanup] Error during cleanup in ${dir}:`, error)
+  }
+}
+
+/**
+ * Clean up orphaned upload files
+ * This should be run periodically (e.g., via cron job)
+ */
+export async function cleanupOrphanedUploads() {
+  const dirs = new Set([getTusUploadDir(), LEGACY_TUS_UPLOAD_DIR])
+  for (const dir of dirs) {
+    cleanupTusDirectory(dir)
   }
 }
 
@@ -96,6 +99,32 @@ export async function runCleanup() {
   await cleanupStuckUploads()
   await cleanupIncompleteUploadRecords()
   await cleanupIncompleteS3MultipartUploads()
+  await pruneOldNotificationQueue()
+}
+
+/**
+ * Prune processed/failed NotificationQueue rows older than 30 days so the table cannot grow unbounded.
+ */
+export async function pruneOldNotificationQueue() {
+  const cutoffDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+  try {
+    const deleted = await prisma.notificationQueue.deleteMany({
+      where: {
+        createdAt: { lt: cutoffDate },
+        OR: [
+          { sentToAdmins: true, sentToClients: true },
+          { adminFailed: true, clientFailed: true },
+          { sentToAdmins: true, clientFailed: true },
+          { adminFailed: true, sentToClients: true },
+        ],
+      },
+    })
+    if (deleted.count > 0) {
+      logMessage(`[Upload Cleanup] Pruned ${deleted.count} old NotificationQueue record(s)`)
+    }
+  } catch (error) {
+    logError('[Upload Cleanup] Error pruning old NotificationQueue records:', error)
+  }
 }
 
 /**

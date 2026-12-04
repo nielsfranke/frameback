@@ -181,13 +181,27 @@ export async function GET(
   return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 404 })
     }
 
-    // Photo-only delivery: tokens minted before the switch was turned on stop working too
-    if (!isAdminRequest && video.project.photoOnlyShare) {
+    // Photo-only delivery and archived projects: tokens minted earlier stop working too
+    if (!isAdminRequest && (video.project.photoOnlyShare || video.project.status === 'ARCHIVED')) {
       return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 404 })
+    }
+
+    // Enforce asset-bound token isolation: an asset download token may ONLY serve its bound asset
+    if (verifiedToken.boundAssetId) {
+      if (!isDownload || assetId !== verifiedToken.boundAssetId) {
+        return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
+      }
+    }
+
+    // Block thumbnail downloads for both S3 and filesystem modes
+    if (isDownload && verifiedToken.quality === 'thumbnail') {
+      return NextResponse.json({ error: shareMessages.thumbnailsCannotBeDownloaded || 'Thumbnails cannot be downloaded directly' }, { status: 403 })
     }
 
     const originalPath = video.originalStoragePath
     const requestedQuality = verifiedToken.quality
+    const isGuestToken = verifiedToken.isGuest === true
+    const tokenPurpose = verifiedToken.purpose ?? 'stream'
 
     const getPreferredPreviewPath = (preferClean: boolean): string | null => {
       const clean2160 = (video as any).cleanPreview2160Path as string | null | undefined
@@ -223,12 +237,20 @@ export async function GET(
     let contentType = getVideoContentType(video.originalFileName || '')
 
     if (assetId && isDownload) {
+      // Non-admin asset downloads require a token explicitly bound to this assetId
+      if (!isAdminRequest && verifiedToken.boundAssetId !== assetId) {
+        return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
+      }
+      if (!isAdminRequest && isGuestToken) {
+        return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
+      }
+
       const asset = await prisma.videoAsset.findUnique({
         where: { id: assetId }
       })
 
       if (!asset || asset.videoId !== video.id) {
-  return NextResponse.json({ error: shareMessages.assetNotFound || 'Asset not found' }, { status: 404 })
+        return NextResponse.json({ error: shareMessages.assetNotFound || 'Asset not found' }, { status: 404 })
       }
 
       // Check permissions (skip for admins and client-uploaded comment attachments)
@@ -246,22 +268,35 @@ export async function GET(
       filename = asset.fileName
       contentType = asset.fileType
     } else {
+      if (isDownload && !isAdminRequest) {
+        if (isGuestToken || !video.project.allowAssetDownload) {
+          return NextResponse.json({ error: shareMessages.assetDownloadsNotAllowed || 'Downloads are not allowed for this project' }, { status: 403 })
+        }
+      }
+
       if (verifiedToken.quality === 'thumbnail') {
         filePath = video.thumbnailPath
       } else if (isDownload && isAdminRequest && originalPath) {
         // Admin downloads should always use the original file, even before approval
         filePath = originalPath
-      } else if (video.approved && originalPath) {
+      } else if (isDownload) {
+        // Non-admin download: original file only via dedicated download token on approved video;
+        // stream tokens with ?download=true serve only the preview file.
+        if (tokenPurpose === 'download' && video.approved && originalPath) {
+          filePath = originalPath
+        } else {
+          filePath = getPreferredPreviewPath(video.approved) || (video.approved ? originalPath : null)
+        }
+      } else if (video.approved && originalPath && !isGuestToken) {
         // Check if project prefers preview playback after approval (for streaming, not downloads)
-        if (!isDownload && video.project.usePreviewForApprovedPlayback) {
-          // Prefer requested clean preview quality, then requested watermarked preview quality, then original
+        if (video.project.usePreviewForApprovedPlayback) {
           filePath = getPreferredPreviewPath(true) || originalPath
         } else {
           filePath = originalPath
         }
       } else {
-        // Fall back to original if no preview exists (e.g. skipTranscoding enabled)
-        filePath = getPreferredPreviewPath(false) || originalPath
+        // Unapproved video or guest playback: never serve original unless no preview exists (skipTranscoding)
+        filePath = getPreferredPreviewPath(false) || (isGuestToken ? null : originalPath)
       }
     }
 
@@ -340,7 +375,7 @@ export async function GET(
     const isThumbnail = verifiedToken.quality === 'thumbnail'
     const cacheControl = isThumbnail
       ? 'private, no-store, must-revalidate'
-      : 'public, max-age=3600'
+      : 'private, max-age=3600'
 
     if (isDownload) {
       // Use asset filename if available, otherwise generate from video info
@@ -386,6 +421,7 @@ export async function GET(
             'Accept-Ranges': 'bytes',
             'Content-Disposition': `attachment; filename="${sanitizedFilename}"`,
             'Cache-Control': 'private, no-cache',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
             'X-Content-Type-Options': 'nosniff',
             'X-Frame-Options': 'SAMEORIGIN',
             'Referrer-Policy': 'strict-origin-when-cross-origin',

@@ -65,7 +65,7 @@ export async function GET(
           select: {
             id: true,
             projectId: true,
-            project: { select: { allowPhotoDownload: true } },
+            project: { select: { allowPhotoDownload: true, status: true } },
           },
         },
       },
@@ -75,7 +75,8 @@ export async function GET(
       !photo ||
       photo.albumId !== verifiedToken.albumId ||
       photo.album.projectId !== verifiedToken.projectId ||
-      !photo.uploadCompletedAt
+      !photo.uploadCompletedAt ||
+      (!verifiedToken.isAdmin && photo.album.project.status === 'ARCHIVED')
     ) {
       return NextResponse.json({ error: photoMessages.photoNotFound || 'Photo not found' }, { status: 404 })
     }
@@ -136,6 +137,7 @@ export async function GET(
     const headers: Record<string, string> = {
       'Content-Type': contentType,
       'Cache-Control': 'private, max-age=3600',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
       'X-Content-Type-Options': 'nosniff',
     }
 

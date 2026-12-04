@@ -84,9 +84,18 @@ export async function POST(
       return NextResponse.json({ error: videosMessages.fileNameRequired || 'fileName is required' }, { status: 400 })
     }
 
-    if (!fileSize || typeof fileSize !== 'number' || fileSize <= 0) {
+    if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
       return NextResponse.json({ error: videosMessages.validFileSizeRequired || 'Valid fileSize is required' }, { status: 400 })
     }
+
+    const safeAuthorName =
+      typeof authorName === 'string' && authorName.trim().length > 0
+        ? authorName.trim().slice(0, 100)
+        : null
+    const safeAuthorEmail =
+      typeof authorEmail === 'string' && authorEmail.trim().length > 0 && authorEmail.trim().length <= 254
+        ? authorEmail.trim()
+        : null
 
     // Enforce global maxUploadSizeGB limit
     const settings = await prisma.settings.findUnique({
@@ -139,7 +148,7 @@ export async function POST(
         storagePath,
         category,
         uploadedBy: 'client',
-        uploadedByName: authorName || authorEmail || null,
+        uploadedByName: safeAuthorName || safeAuthorEmail || null,
         uploadedBySessionId: uploaderSessionId,
       },
     })

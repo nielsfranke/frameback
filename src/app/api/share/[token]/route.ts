@@ -39,6 +39,7 @@ export async function GET(
       where: { slug: token },
       select: {
         id: true,
+        status: true,
         guestMode: true,
         guestLatestOnly: true,
         guestShowPhotos: true,
@@ -56,6 +57,17 @@ export async function GET(
         authMode: 'PASSWORD',
         guestMode: false,
       }, { status: 401 })
+    }
+
+    if (projectMeta.status === 'ARCHIVED') {
+      const currentUser = await getCurrentUserFromRequest(request)
+      if (currentUser?.role !== 'ADMIN') {
+        return NextResponse.json({
+          error: shareMessages?.authenticationRequired || 'Authentication required',
+          authMode: 'PASSWORD',
+          guestMode: false,
+        }, { status: 401 })
+      }
     }
 
     const shareContext = await getShareContext(request)

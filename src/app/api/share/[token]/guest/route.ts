@@ -42,11 +42,12 @@ export async function POST(
       where: { slug: token },
       select: {
         id: true,
+        status: true,
         guestMode: true,
       },
     })
 
-    if (!project) {
+    if (!project || project.status === 'ARCHIVED') {
       return NextResponse.json({ error: shareMessages?.accessDenied || 'Access denied' }, { status: 403 })
     }
 

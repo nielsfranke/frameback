@@ -85,13 +85,14 @@ export async function POST(
       select: {
         id: true,
         title: true,
+        status: true,
         authMode: true,
       },
     })
 
-    if (!project) {
+    if (!project || project.status === 'ARCHIVED') {
       return NextResponse.json(
-  { error: shareMessages.accessDenied || 'Access denied' },
+        { error: shareMessages.accessDenied || 'Access denied' },
         { status: 403 }
       )
     }

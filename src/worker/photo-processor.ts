@@ -1,10 +1,11 @@
-import { Job } from 'bullmq'
+import { Job, UnrecoverableError } from 'bullmq'
 import sharp from 'sharp'
 import { prisma } from '../lib/db'
-import { downloadFile, uploadFile } from '../lib/storage'
+import { downloadFile, uploadFile, deleteFile } from '../lib/storage'
 import { ALLOWED_PHOTO_TYPES, rawPhotoMimeForFile } from '../lib/file-validation'
 import { decodeRawPhoto } from './raw-preview'
 import { PhotoProcessingJob } from '../lib/queue'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
@@ -38,9 +39,9 @@ export async function processPhoto(job: Job<PhotoProcessingJob>) {
       throw new Error(`Photo record not found: ${photoId}`)
     }
 
-    // A directory per photo: LibRaw writes its output next to the input, and
-    // the decoded file is found by looking for what appeared beside the raw.
-    tempDir = path.join(TEMP_DIR, `photo-${photoId}`)
+    // A unique directory per attempt: LibRaw writes its output next to the input, and
+    // stalled retries must never collide on the same temp folder.
+    tempDir = path.join(TEMP_DIR, `photo-${photoId}-${randomUUID()}`)
     fs.mkdirSync(tempDir, { recursive: true })
 
     const tempFilePath = path.join(tempDir, 'original')
@@ -68,7 +69,8 @@ export async function processPhoto(job: Job<PhotoProcessingJob>) {
         where: { id: photoId },
         data: { fileType: 'INVALID - ' + (detectedMime || 'unknown') },
       })
-      throw new Error(`File content is not an allowed photo type. Detected: ${detectedMime || 'unknown'}`)
+      await deleteFile(storagePath).catch(() => {})
+      throw new UnrecoverableError(`File content is not an allowed photo type. Detected: ${detectedMime || 'unknown'}`)
     }
 
     // Raws carry no browser-renderable image, so renditions come off a decoded

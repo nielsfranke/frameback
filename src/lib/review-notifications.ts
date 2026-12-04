@@ -16,10 +16,11 @@ export async function notifyClientsReviewRequested(videoId: string): Promise<{ s
   if (!(await isSmtpConfigured())) return { sent: 0, skipped: 'smtp' }
   const video = await prisma.video.findUnique({
     where: { id: videoId },
-    select: { name: true, versionLabel: true, project: { select: { id: true, title: true, slug: true, sharePassword: true } } },
+    select: { name: true, versionLabel: true, project: { select: { id: true, title: true, slug: true, sharePassword: true, photoOnlyShare: true } } },
   })
   if (!video) return { sent: 0, skipped: 'video' }
   const { project } = video
+  if (project.photoOnlyShare) return { sent: 0, skipped: 'photo-only' }
   const recipients = (await getProjectRecipients(project.id)).filter((r) => r.email && r.receiveNotifications)
   if (recipients.length === 0) return { sent: 0, skipped: 'no recipients' }
 

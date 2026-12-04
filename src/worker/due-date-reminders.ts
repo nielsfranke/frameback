@@ -118,12 +118,16 @@ export async function processDueDateReminders() {
               month: 'long',
               day: 'numeric',
             })
-            await sendDueDateReminderEmail({
+            const emailRes = await sendDueDateReminderEmail({
               adminEmails,
               projectTitle: project.title,
               dueDate: dueStr,
               reminderType: project.reminderType,
             })
+            if (!emailRes.success) {
+              emailFailures++
+              logError(`[WORKER] Failed to send due date reminder email (projectId=${project.id}): ${emailRes.message}`)
+            }
           } catch (emailError) {
             emailFailures++
             logError(`[WORKER] Failed to send due date reminder email (projectId=${project.id})`, emailError)

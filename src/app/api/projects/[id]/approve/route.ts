@@ -48,7 +48,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
     }
 
-    const { authorName, authorEmail, selectedVideoId } = parsed.data
+    const { authorName, selectedVideoId } = parsed.data
 
     logMessage(`[APPROVAL] Starting approval process for project: ${projectId}`)
     logMessage(`[APPROVAL] Selected video: ${selectedVideoId}`)
@@ -223,7 +223,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
 
         const safeAuthorName = authorName || undefined
-        const safeAuthorEmail = authorEmail || undefined
+        const safeAuthorEmail = actor.verifiedEmail || undefined
 
         await handleApprovalNotification({
           project: {

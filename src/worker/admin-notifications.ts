@@ -54,12 +54,23 @@ export async function processAdminNotifications() {
 
     logMessage(`[ADMIN] Time to send! Checking for pending notifications...`)
 
-    // Get pending admin notifications
+    // Acquire short distributed lock so concurrent cron ticks / schedule flushes cannot double-send
+    const redis = getRedis()
+    const lockKey = 'lock:admin_notifications'
+    const locked = await redis.set(lockKey, '1', 'EX', 120, 'NX')
+    if (locked !== 'OK') {
+      logMessage('[ADMIN] Another admin notification run is in progress, skipping')
+      return
+    }
+
+    try {
+    // Get pending admin notifications (exclude ADMIN_REPLY so admins do not get emailed their own replies)
     const pendingNotifications = await prisma.notificationQueue.findMany({
       where: {
         sentToAdmins: false,
         adminFailed: false,
-        adminAttempts: { lt: 3 }
+        adminAttempts: { lt: 3 },
+        type: { not: 'ADMIN_REPLY' },
       },
       include: {
         project: {
@@ -76,17 +87,28 @@ export async function processAdminNotifications() {
 
     logMessage(`[ADMIN] Found ${pendingNotifications.length} pending notification(s)`)
 
-    // Filter out cancelled notifications
-    const redis = getRedis()
+    // Filter out cancelled and soft-deleted comment notifications (also verify against DB)
+    const commentIds = pendingNotifications
+      .map(n => (n.data as any)?.commentId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    const activeComments = commentIds.length > 0
+      ? new Set(
+          (await prisma.comment.findMany({
+            where: { id: { in: commentIds }, deletedAt: null },
+            select: { id: true },
+          })).map(c => c.id)
+        )
+      : new Set<string>()
+
     const validNotifications = []
     const cancelledNotificationIds = []
 
     for (const notification of pendingNotifications) {
-      const commentId = (notification.data as any).commentId
+      const commentId = (notification.data as any)?.commentId
       if (commentId) {
         const isCancelled = await redis.get(`comment_cancelled:${commentId}`)
-        if (isCancelled) {
-          logMessage(`[ADMIN]   Skipping cancelled notification for comment ${commentId}`)
+        if (isCancelled || !activeComments.has(commentId)) {
+          logMessage(`[ADMIN]   Skipping cancelled/deleted notification for comment ${commentId}`)
           cancelledNotificationIds.push(notification.id)
           continue
         }
@@ -155,6 +177,8 @@ export async function processAdminNotifications() {
       logPrefix: '[ADMIN]',
       onSuccess: async () => {
         const projects = Object.values(projectGroups)
+        let delivered = 0
+        const errors: string[] = []
 
         for (const admin of admins) {
           const summaryEmail = await generateAdminSummaryEmail({
@@ -167,17 +191,23 @@ export async function processAdminNotifications() {
             locale: emailSettings.language || 'en',
           })
 
-          const result = await sendEmail({
+          const res = await sendEmail({
             to: admin.email,
             subject: summaryEmail.subject,
             html: summaryEmail.html,
           })
 
-          if (result.success) {
+          if (res.success) {
+            delivered++
             logMessage(`[ADMIN]   Sent to ${admin.email}`)
           } else {
-            throw new Error(`Failed to send to ${admin.email}: ${result.error}`)
+            errors.push(`${admin.email}: ${res.error}`)
+            logError(`[ADMIN]   Failed to send to ${admin.email}: ${res.error}`)
           }
+        }
+
+        if (delivered === 0) {
+          throw new Error(`Failed to send to any admin: ${errors.join('; ')}`)
         }
       }
     })
@@ -188,7 +218,10 @@ export async function processAdminNotifications() {
         where: { id: 'default' },
         data: { lastAdminNotificationSent: now }
       })
-      logMessage(`[ADMIN] Summary sent (${pendingNotifications.length} notifications to ${admins.length} admins)`)
+      logMessage(`[ADMIN] Summary sent (${validNotifications.length} notifications to ${admins.length} admins)`)
+    }
+    } finally {
+      await redis.del(lockKey).catch(() => {})
     }
   } catch (error) {
     logError('Failed to process admin notifications:', error)

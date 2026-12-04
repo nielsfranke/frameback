@@ -1,6 +1,7 @@
 import { prisma } from '../lib/db'
 import { downloadFile, uploadFile } from '../lib/storage'
 import { transcodeVideo, generateThumbnail, getVideoMetadata, VideoMetadata } from '../lib/ffmpeg'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
@@ -86,7 +87,7 @@ export async function downloadAndValidateVideo(
 ): Promise<VideoInfo> {
   debugLog('Starting download and validation...')
 
-  const tempInputPath = path.join(TEMP_DIR, `${videoId}-original`)
+  const tempInputPath = path.join(TEMP_DIR, `${videoId}-${randomUUID()}-original`)
   tempFiles.input = tempInputPath
 
   debugLog('Downloading from:', storagePath)
@@ -265,7 +266,7 @@ export async function processPreview(
   tempFiles: TempFiles,
   duration: number
 ): Promise<string> {
-  const tempPreviewPath = path.join(TEMP_DIR, `${videoId}-preview.mp4`)
+  const tempPreviewPath = path.join(TEMP_DIR, `${videoId}-${randomUUID()}-preview.mp4`)
   tempFiles.preview = tempPreviewPath
 
   debugLog('Starting video transcoding...')
@@ -347,7 +348,7 @@ export async function processThumbnail(
     THUMBNAIL_CONFIG.max
   )
 
-  const tempThumbnailPath = path.join(TEMP_DIR, `${videoId}-thumb.jpg`)
+  const tempThumbnailPath = path.join(TEMP_DIR, `${videoId}-${randomUUID()}-thumb.jpg`)
   tempFiles.thumbnail = tempThumbnailPath
 
   debugLog('Generating thumbnail...')

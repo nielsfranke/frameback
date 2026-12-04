@@ -110,17 +110,37 @@ export async function processClientNotifications() {
       const period = getPeriodString(project.clientNotificationSchedule)
       const shareUrl = await generateShareUrl(project.slug)
 
-      // Filter out cancelled notifications
+      // Filter out cancelled and soft-deleted comment notifications (also verify against DB)
       const redis = getRedis()
+      const lockKey = `lock:client_notifications:${project.id}`
+      const locked = await redis.set(lockKey, '1', 'EX', 120, 'NX')
+      if (locked !== 'OK') {
+        logMessage(`[CLIENT]   Another run for "${project.title}" is in progress, skipping`)
+        continue
+      }
+
+      try {
+      const commentIds = project.notificationQueue
+        .map(n => (n.data as any)?.commentId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      const activeComments = commentIds.length > 0
+        ? new Set(
+            (await prisma.comment.findMany({
+              where: { id: { in: commentIds }, deletedAt: null },
+              select: { id: true },
+            })).map(c => c.id)
+          )
+        : new Set<string>()
+
       const validNotifications: typeof project.notificationQueue = []
       const cancelledNotificationIds: string[] = []
 
       for (const notification of project.notificationQueue) {
-        const commentId = (notification.data as any).commentId
+        const commentId = (notification.data as any)?.commentId
         if (commentId) {
           const isCancelled = await redis.get(`comment_cancelled:${commentId}`)
-          if (isCancelled) {
-            logMessage(`[CLIENT]   Skipping cancelled notification for comment ${commentId}`)
+          if (isCancelled || !activeComments.has(commentId)) {
+            logMessage(`[CLIENT]   Skipping cancelled/deleted notification for comment ${commentId}`)
             cancelledNotificationIds.push(notification.id)
             continue
           }
@@ -149,8 +169,8 @@ export async function processClientNotifications() {
         data: { clientAttempts: { increment: 1 } }
       })
 
-      const currentAttempts = project.notificationQueue[0]?.clientAttempts + 1 || 1
-      logMessage(`[CLIENT]   Attempt #${currentAttempts} for ${project.notificationQueue.length} notification(s)`)
+      const currentAttempts = (validNotifications[0]?.clientAttempts ?? 0) + 1
+      logMessage(`[CLIENT]   Attempt #${currentAttempts} for ${validNotifications.length} notification(s)`)
 
       // Send summary to each recipient
       const result = await sendNotificationsWithRetry({
@@ -162,6 +182,9 @@ export async function processClientNotifications() {
           const notifications = validNotifications.map(n =>
             normalizeNotificationDataTimecode(n.data as any)
           )
+
+          let delivered = 0
+          const errors: string[] = []
 
           for (const recipient of recipients) {
             let unsubscribeUrl: string | undefined
@@ -189,17 +212,23 @@ export async function processClientNotifications() {
               locale: await getRecipientLocale(recipient.email!),
             })
 
-            const result = await sendEmail({
+            const sendRes = await sendEmail({
               to: recipient.email!,
               subject: summaryEmail.subject,
               html: summaryEmail.html,
             })
 
-            if (result.success) {
+            if (sendRes.success) {
+              delivered++
               logMessage(`[CLIENT]     Sent to ${recipient.name || recipient.email}`)
             } else {
-              throw new Error(`Failed to send to ${recipient.email}: ${result.error}`)
+              errors.push(`${recipient.email}: ${sendRes.error}`)
+              logError(`[CLIENT]     Failed to send to ${recipient.email}: ${sendRes.error}`)
             }
+          }
+
+          if (delivered === 0) {
+            throw new Error(`Failed to send to any recipient: ${errors.join('; ')}`)
           }
         }
       })
@@ -210,7 +239,10 @@ export async function processClientNotifications() {
           where: { id: project.id },
           data: { lastClientNotificationSent: now }
         })
-        logMessage(`[CLIENT]   Summary sent (${project.notificationQueue.length} items to ${recipients.length} recipient(s))`)
+        logMessage(`[CLIENT]   Summary sent (${validNotifications.length} items to ${recipients.length} recipient(s))`)
+      }
+      } finally {
+        await redis.del(lockKey).catch(() => {})
       }
     }
 

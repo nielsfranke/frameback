@@ -387,6 +387,12 @@ export async function PATCH(
         }
 
         updateData.authMode = validatedBody.authMode
+
+        // Clear stored sharePassword when switching to an authMode that does not use passwords
+        if ((newAuthMode === 'OTP' || newAuthMode === 'NONE') && currentProject.sharePassword !== null) {
+          updateData.sharePassword = null
+          passwordWasChanged = true
+        }
       }
 
       if (validatedBody.guestMode !== undefined) {
@@ -488,7 +494,11 @@ export async function PATCH(
       })
     }
 
-    return NextResponse.json(project)
+    const { sharePassword: _omittedSharePassword, ...safeProject } = project
+    return NextResponse.json({
+      ...safeProject,
+      hasSharePassword: !!_omittedSharePassword,
+    })
   } catch (error) {
     return NextResponse.json(
       { error: projectMessages.operationFailed || 'Operation failed' },
@@ -525,6 +535,7 @@ export async function DELETE(
       include: {
         videos: { include: { assets: true } },
         projectUploads: true,
+        photoAlbums: { include: { photos: true } },
       },
     })
 
@@ -533,7 +544,7 @@ export async function DELETE(
     }
 
     // Collect every stored file referenced by this project's videos, their
-    // assets, and reverse-share uploads. Deleting each explicitly (rather than
+    // assets, photo albums, and reverse-share uploads. Deleting each explicitly (rather than
     // relying solely on the directory sweep below) ensures files are removed
     // even when the recursive/prefix delete can't run — e.g. S3 without
     // ListBucket, or a flaky network-backed mount.
@@ -551,7 +562,14 @@ export async function DELETE(
         ...video.assets.map((asset) => asset.storagePath),
       )
     }
-    filePaths.push(...project.projectUploads.map((upload) => upload.storagePath))
+    for (const upload of project.projectUploads) {
+      filePaths.push(upload.storagePath, upload.thumbnailPath)
+    }
+    for (const album of project.photoAlbums) {
+      for (const photo of album.photos) {
+        filePaths.push(photo.storagePath, photo.thumbnailPath, photo.previewPath)
+      }
+    }
 
     for (const filePath of filePaths) {
       if (!filePath) continue

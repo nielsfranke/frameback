@@ -153,26 +153,34 @@ export async function authorizeDeviceCode(
   return { success: true }
 }
 
+const CONSUME_DEVICE_CODE_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return nil end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or not data or data.status ~= 'authorized' or not data.userId then
+  return nil
+end
+redis.call('DEL', KEYS[1])
+redis.call('DEL', KEYS[2])
+return data.userId
+`
+
 /**
- * Consume a device code (one-time use), returns userId if authorized
+ * Consume a device code atomically (one-time use), returns userId if authorized
  */
 export async function consumeDeviceCode(
   deviceCode: string
 ): Promise<{ userId: string } | null> {
   const redis = getRedis()
-  const raw = await redis.get(`device_code:dc:${deviceCode}`)
-  if (!raw) return null
+  const userId = await redis.eval(
+    CONSUME_DEVICE_CODE_SCRIPT,
+    2,
+    `device_code:dc:${deviceCode}`,
+    `device_code:poll:${deviceCode}`
+  ) as string | null
 
-  const data = JSON.parse(raw) as DeviceCodeData
-
-  if (data.status !== 'authorized' || !data.userId) {
-    return null
-  }
-
-  await redis.del(`device_code:dc:${deviceCode}`)
-  await redis.del(`device_code:poll:${deviceCode}`)
-
-  return { userId: data.userId }
+  if (!userId) return null
+  return { userId }
 }
 
 /**

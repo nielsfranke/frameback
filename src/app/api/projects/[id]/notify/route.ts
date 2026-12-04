@@ -114,14 +114,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       video = await prisma.video.findUnique({
         where: { id: videoId },
         select: {
+          projectId: true,
           name: true,
           versionLabel: true,
           status: true,
         }
       })
 
-      if (!video) {
-  return NextResponse.json({ error: messages?.share?.videoNotFound || 'Video not found' }, { status: 404 })
+      if (!video || video.projectId !== projectId) {
+        return NextResponse.json({ error: messages?.share?.videoNotFound || 'Video not found' }, { status: 404 })
       }
 
       if (video.status !== 'READY') {
@@ -180,25 +181,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
       })
 
-    const results = await Promise.allSettled(emailPromises)
-    const successCount = results.filter(r => r.status === 'fulfilled' && (r.value as any).success).length
-
-    // Get recipients with emails who were actually sent
     const recipientsWithEmails = recipients.filter(r => r.email)
-    const successfulRecipients = recipientsWithEmails.slice(0, successCount)
+
+    const results = await Promise.allSettled(emailPromises)
+    const successfulRecipients = recipientsWithEmails.filter((_, idx) => {
+      const r = results[idx]
+      return r?.status === 'fulfilled' && Boolean((r.value as any)?.success)
+    })
+    const successCount = successfulRecipients.length
 
     // Send password emails if requested
     let passwordSuccessCount = 0
     let successfulPasswordRecipients: any[] = []
     if (sendPasswordSeparately && isPasswordProtected && project.sharePassword) {
       try {
-        // Wait 10 seconds before sending password emails
-        await new Promise(resolve => setTimeout(resolve, 10000))
-
         const decryptedPassword = decrypt(project.sharePassword)
 
-        const passwordPromises = recipients
-          .filter(recipient => recipient.email)
+        const passwordPromises = recipientsWithEmails
           .map(recipient =>
             (async () => {
               let unsubscribeUrl: string | undefined
@@ -217,10 +216,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
               const recipientLocale = await getRecipientLocale(recipient.email!)
 
               return sendPasswordEmail({
-              clientEmail: recipient.email!,
-              clientName: recipient.name || 'Client',
-              projectTitle: project.title,
-              password: decryptedPassword,
+                clientEmail: recipient.email!,
+                clientName: recipient.name || 'Client',
+                projectTitle: project.title,
+                password: decryptedPassword,
                 unsubscribeUrl,
                 locale: recipientLocale,
               })
@@ -228,8 +227,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           )
 
         const passwordResults = await Promise.allSettled(passwordPromises)
-        passwordSuccessCount = passwordResults.filter(r => r.status === 'fulfilled' && (r.value as any).success).length
-        successfulPasswordRecipients = recipientsWithEmails.slice(0, passwordSuccessCount)
+        successfulPasswordRecipients = recipientsWithEmails.filter((_, idx) => {
+          const r = passwordResults[idx]
+          return r?.status === 'fulfilled' && Boolean((r.value as any)?.success)
+        })
+        passwordSuccessCount = successfulPasswordRecipients.length
       } catch (error) {
         logError('Error sending password emails:', error)
       }

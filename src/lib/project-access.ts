@@ -3,13 +3,12 @@ import { getCurrentUserFromRequest, getShareContext } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { getClientIpAddress } from '@/lib/utils'
 
-/** Photo-only delivery: the share link serves photo albums only. */
-async function isPhotoOnlyShare(projectId: string): Promise<boolean> {
-  const project = await prisma.project.findUnique({
+/** Check share-blocking project flags in one query for non-admin callers. */
+async function getProjectShareFlags(projectId: string): Promise<{ status: string; photoOnlyShare: boolean } | null> {
+  return prisma.project.findUnique({
     where: { id: projectId },
-    select: { photoOnlyShare: true },
+    select: { status: true, photoOnlyShare: true },
   })
-  return !!project?.photoOnlyShare
 }
 
 /**
@@ -92,9 +91,18 @@ export async function verifyProjectAccess(
     }
   }
 
-  // Before any non-admin path below grants access: a photo-only link carries no
-  // videos, so nothing video-scoped is reachable through it.
-  if (options?.requireVideoAccess && await isPhotoOnlyShare(projectId)) {
+  // Before any non-admin path below grants access: archived projects are closed to
+  // clients, and photo-only links carry no video-scoped endpoints.
+  const flags = await getProjectShareFlags(projectId)
+  if (!flags || flags.status === 'ARCHIVED') {
+    return {
+      authorized: false,
+      isAdmin: false,
+      isAuthenticated: false,
+      errorResponse: NextResponse.json({ error: 'Not found' }, { status: 404 }),
+    }
+  }
+  if (options?.requireVideoAccess && flags.photoOnlyShare) {
     return {
       authorized: false,
       isAdmin: false,

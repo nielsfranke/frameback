@@ -120,15 +120,16 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Validate file extension ────────────────────────────────────────────────
-    const ext = filename.toLowerCase().slice(filename.lastIndexOf('.'))
-    if (videoId) {
+    const dotIdx = sanitizedFilename.lastIndexOf('.')
+    const ext = dotIdx > 0 ? sanitizedFilename.toLowerCase().slice(dotIdx) : ''
+    if (authResult.target.kind === 'video') {
       if (!FILE_LIMITS.ALLOWED_EXTENSIONS.includes(ext)) {
         return NextResponse.json(
           { error: `Invalid video format: ${ext}. Allowed: ${FILE_LIMITS.ALLOWED_EXTENSIONS.join(', ')}` },
           { status: 400 }
         )
       }
-    } else if (photoId) {
+    } else if (authResult.target.kind === 'photo') {
       if (!ALLOWED_PHOTO_TYPES.extensions.includes(ext)) {
         return NextResponse.json(
           { error: `Invalid photo format: ${ext}. Allowed: ${ALLOWED_PHOTO_TYPES.extensions.join(', ')}` },
@@ -145,17 +146,7 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Resolve S3 key from DB ─────────────────────────────────────────────────
-    // Auth helper already resolved s3Key for non-video uploads.
-    // For videos, we need extra status check so re-fetch here.
-    let s3Key = authResult.s3Key
-    if (videoId) {
-      const video = await prisma.video.findUnique({ where: { id: videoId }, select: { status: true, originalStoragePath: true } })
-      if (!video) return NextResponse.json({ error: 'Video record not found' }, { status: 404 })
-      if (video.status !== 'UPLOADING') {
-        return NextResponse.json({ error: 'Video is not in UPLOADING state' }, { status: 400 })
-      }
-      s3Key = video.originalStoragePath
-    }
+    const s3Key = authResult.s3Key
 
     // ── Create multipart upload and presign all part URLs ─────────────────────
     const partSize = calculatePartSize(fileSize)

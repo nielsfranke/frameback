@@ -18,12 +18,25 @@ export class FrameError extends Error {
 const mmss = (s: number) => `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, '0')}s`
 
 // One frame grab at a time per server process: decoding originals is heavy, the web
-// server must stay responsive. Further requests wait their turn (bounded by the rate limit).
+// server must stay responsive. Bound pending queue depth so slow grabs cannot grow unbounded.
+const MAX_PENDING_GRABS = 8
+let pendingGrabs = 0
 let queue: Promise<unknown> = Promise.resolve()
 function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
-  const run = queue.then(job, job)
+  if (pendingGrabs >= MAX_PENDING_GRABS) {
+    return Promise.reject(new FrameError('FAILED', 'Too many pending thumbnail requests'))
+  }
+  pendingGrabs++
+  const run = queue.then(job, job).finally(() => { pendingGrabs-- })
   queue = run.catch(() => {})
   return run
+}
+
+function redactUrls(text: string): string {
+  return text.replace(/https?:\/\/[^\s'"]+/g, (u) => {
+    const q = u.indexOf('?')
+    return q >= 0 ? `${u.slice(0, q)}?[redacted]` : u
+  })
 }
 
 function runFfmpeg(args: string[], timeoutMs = 90_000): Promise<void> {
@@ -33,7 +46,7 @@ function runFfmpeg(args: string[], timeoutMs = 90_000): Promise<void> {
     p.stderr.on('data', (d) => { err = (err + d).slice(-2000) })
     const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('ffmpeg timeout')) }, timeoutMs)
     p.on('error', (e) => { clearTimeout(timer); reject(e) })
-    p.on('close', (code) => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error(`ffmpeg exit ${code}: ${err}`)) })
+    p.on('close', (code) => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error(`ffmpeg exit ${code}: ${redactUrls(err)}`)) })
   })
 }
 
@@ -90,7 +103,7 @@ async function grab(input: { videoId: string; seconds: number; userId: string; u
     return { assetId: asset.id, fileName: asset.fileName, seconds: at }
   } catch (e) {
     if (e instanceof FrameError) throw e
-    throw new FrameError('FAILED', e instanceof Error ? e.message : 'Frame grab failed')
+    throw new FrameError('FAILED', redactUrls(e instanceof Error ? e.message : 'Frame grab failed'))
   } finally {
     await fs.promises.unlink(tmp).catch(() => {})
     if (uploaded) await deleteFile(uploaded).catch(() => {})

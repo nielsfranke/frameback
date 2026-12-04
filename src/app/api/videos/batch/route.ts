@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/db'
 import { requireApiAdmin } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
 import { logError } from '@/lib/logging'
+import { adminUpdateVersion, ReviewError } from '@/lib/review'
 
 export const runtime = 'nodejs'
 
@@ -57,15 +57,26 @@ export async function PATCH(request: NextRequest) {
       )
     }
 
-    // Update all videos in a single query
-    const result = await prisma.video.updateMany({
-      where: { id: { in: videoIds } },
-      data: { name: name.trim() }
-    })
+    // Update each video through adminUpdateVersion to keep VideoGroup and version invariants intact
+    const trimmedName = name.trim()
+    const uniqueIds = Array.from(new Set(videoIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+    let updatedCount = 0
+    for (const id of uniqueIds) {
+      try {
+        await adminUpdateVersion({ videoId: id, name: trimmedName })
+        updatedCount++
+      } catch (err) {
+        if (err instanceof ReviewError && err.code === 'VIDEO_NOT_FOUND') continue
+        if (err instanceof ReviewError && err.code === 'VERSION_CONFLICT') {
+          return NextResponse.json({ error: err.message }, { status: 409 })
+        }
+        throw err
+      }
+    }
 
     return NextResponse.json({
       success: true,
-      updated: result.count
+      updated: updatedCount
     })
   } catch (error) {
     logError('Error batch updating videos:', error)

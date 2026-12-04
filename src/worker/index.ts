@@ -92,6 +92,10 @@ async function main() {
     }
   })
 
+  worker.on('error', (err) => {
+    logError('[WORKER ERROR] Video worker error', err)
+  })
+
   logMessage('[WORKER] Video processing worker started')
 
   // Create asset processing worker
@@ -113,6 +117,10 @@ async function main() {
         error: err instanceof Error ? err.stack : err
       })}`)
     }
+  })
+
+  assetWorker.on('error', (err) => {
+    logError('[WORKER ERROR] Asset worker error', err)
   })
 
   logMessage('[WORKER] Asset processing worker started')
@@ -138,6 +146,10 @@ async function main() {
     }
   })
 
+  projectUploadWorker.on('error', (err) => {
+    logError('[WORKER ERROR] Project upload worker error', err)
+  })
+
   logMessage('[WORKER] Project upload processing worker started')
 
   // Create photo processing worker
@@ -154,12 +166,19 @@ async function main() {
     logError(`[WORKER ERROR] Photo job ${job?.id} failed`, err)
   })
 
+  photoWorker.on('error', (err) => {
+    logError('[WORKER ERROR] Photo worker error', err)
+  })
+
   logMessage('[WORKER] Photo processing worker started')
 
   // Create notification processing queue with repeatable job
   logMessage('Setting up notification processing...')
   const notificationQueue = new Queue('notification-processing', {
     connection: getRedisForQueue(),
+  })
+  notificationQueue.on('error', (err) => {
+    logError('[WORKER ERROR] Notification queue error', err)
   })
 
   // Add repeatable job to check notification schedules every minute
@@ -204,6 +223,10 @@ async function main() {
     logError(`Notification check ${job?.id} failed`, err)
   })
 
+  notificationWorker.on('error', (err) => {
+    logError('[WORKER ERROR] Notification worker error', err)
+  })
+
   logMessage('Notification worker started')
   logMessage('  → Checks every 1 minute for scheduled summaries')
   logMessage('  → IMMEDIATE notifications sent instantly (not in batches)')
@@ -230,6 +253,10 @@ async function main() {
     logError(`[WORKER ERROR] External notification job ${job?.id} failed`, err)
   })
 
+  externalNotificationWorker.on('error', (err) => {
+    logError('[WORKER ERROR] External notification worker error', err)
+  })
+
   logMessage('External notification worker started')
 
   // Create clean preview worker for generating non-watermarked previews on approval
@@ -241,6 +268,10 @@ async function main() {
 
   cleanPreviewWorker.on('failed', (job, err) => {
     logError(`[WORKER ERROR] Clean preview failed for video ${job?.data.videoId}`, err)
+  })
+
+  cleanPreviewWorker.on('error', (err) => {
+    logError('[WORKER ERROR] Clean preview worker error', err)
   })
 
   logMessage('[WORKER] Clean preview worker started')
@@ -274,14 +305,18 @@ async function main() {
     await cleanupOldTempFiles()
   }, ONE_HOUR_MS)
 
-  // Handle shutdown gracefully
-  process.on('SIGTERM', async () => {
-    logMessage('SIGTERM received, closing workers...')
+  // Handle shutdown gracefully (idempotent, includes all 7 workers + queue)
+  let shuttingDown = false
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    logMessage(`${signal} received, closing workers...`)
     clearInterval(tusCleanupInterval)
     clearInterval(tempCleanupInterval)
-    await Promise.all([
+    await Promise.allSettled([
       worker.close(),
       assetWorker.close(),
+      projectUploadWorker.close(),
       photoWorker.close(),
       notificationWorker.close(),
       externalNotificationWorker.close(),
@@ -291,25 +326,10 @@ async function main() {
     await closeRedisConnection()
     logMessage('Redis connection closed')
     process.exit(0)
-  })
+  }
 
-  process.on('SIGINT', async () => {
-    logMessage('SIGINT received, closing workers...')
-    clearInterval(tusCleanupInterval)
-    clearInterval(tempCleanupInterval)
-    await Promise.all([
-      worker.close(),
-      assetWorker.close(),
-      photoWorker.close(),
-      notificationWorker.close(),
-      externalNotificationWorker.close(),
-      cleanPreviewWorker.close(),
-      notificationQueue.close(),
-    ])
-    await closeRedisConnection()
-    logMessage('Redis connection closed')
-    process.exit(0)
-  })
+  process.on('SIGTERM', () => { void shutdown('SIGTERM') })
+  process.on('SIGINT', () => { void shutdown('SIGINT') })
 }
 
 main().catch((err) => {

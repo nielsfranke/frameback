@@ -5,6 +5,7 @@ import { getClientIpAddress } from './utils'
 import { getClientSessionTimeoutSeconds } from './settings'
 import { getRedis } from './redis'
 import { getSecuritySettings } from './video-access'
+import { isShareAccessRevoked } from './session-invalidation'
 import { isS3Mode } from './storage'
 import { s3GetPresignedStreamUrl } from './s3-storage'
 import { logError, logMessage } from './logging'
@@ -139,6 +140,15 @@ export async function verifyAlbumAccessToken(token: string): Promise<AlbumAccess
     if (!tokenData.albumId || !tokenData.projectId || !tokenData.sessionId) {
       logMessage(`[SECURITY] Invalid album token data structure (tokenPrefix=${token.substring(0, 10)})`)
       return null
+    }
+
+    if (!tokenData.isAdmin) {
+      const revoked = await isShareAccessRevoked({
+        sessionId: tokenData.sessionId,
+        projectId: tokenData.projectId,
+        issuedAtMs: tokenData.createdAt,
+      })
+      if (revoked) return null
     }
 
     return tokenData

@@ -2,7 +2,6 @@
  * Frameback studio feedback: mark client comments done/reopen, read state per studio
  * user, and the project activity feed ("Verlauf").
  */
-import { Prisma } from '@prisma/client'
 import { prisma } from './db'
 import { CLIENT_FEEDBACK_SQL } from './studio'
 
@@ -53,17 +52,18 @@ export type ActivityItem =
 
 /** Latest events of a project, newest first. Client comments are grouped per author+video+day. */
 export async function projectActivity(projectId: string, limit = 12): Promise<ActivityItem[]> {
+  const safeLimit = Math.max(1, Math.min(100, Number.isFinite(limit) ? Math.trunc(limit) : 12))
   const [decisions, uploads, comments] = await Promise.all([
     prisma.reviewDecision.findMany({
       where: { video: { projectId } },
       orderBy: { createdAt: 'desc' },
-      take: limit,
+      take: safeLimit,
       select: { createdAt: true, kind: true, actorName: true, video: { select: { name: true, version: true } } },
     }),
     prisma.video.findMany({
       where: { projectId },
       orderBy: { createdAt: 'desc' },
-      take: limit,
+      take: safeLimit,
       select: { createdAt: true, name: true, version: true },
     }),
     prisma.$queryRaw<Array<{ at: Date; actor: string | null; video: string; n: bigint }>>`
@@ -71,12 +71,12 @@ export async function projectActivity(projectId: string, limit = 12): Promise<Ac
         FROM "Comment" c JOIN "Video" v ON v.id = c."videoId"
        WHERE c."projectId" = ${projectId} AND ${CLIENT_FEEDBACK_SQL}
        GROUP BY c."authorName", v.name, date_trunc('day', c."createdAt")
-       ORDER BY at DESC LIMIT ${Prisma.raw(String(limit))}`,
+       ORDER BY at DESC LIMIT ${safeLimit}`,
   ])
   const items: ActivityItem[] = [
     ...decisions.map((d) => ({ type: 'decision' as const, at: d.createdAt.toISOString(), kind: d.kind, actor: d.actorName, video: d.video.name, version: d.video.version })),
     ...uploads.map((u) => ({ type: 'upload' as const, at: u.createdAt.toISOString(), video: u.name, version: u.version })),
     ...comments.map((c) => ({ type: 'comments' as const, at: c.at.toISOString(), actor: c.actor || '', video: c.video, count: Number(c.n) })),
   ]
-  return items.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit)
+  return items.sort((a, b) => b.at.localeCompare(a.at)).slice(0, safeLimit)
 }

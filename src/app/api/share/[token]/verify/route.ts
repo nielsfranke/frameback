@@ -75,30 +75,49 @@ async function getActiveLockout(
   return null
 }
 
+const REGISTER_FAILED_ATTEMPT_SCRIPT = `
+local now = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local maxAttempts = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local existing = redis.call('GET', KEYS[1])
+local count = 1
+local firstAttempt = now
+if existing then
+  local ok, prev = pcall(cjson.decode, existing)
+  if ok and prev and prev.firstAttempt and (now - prev.firstAttempt) <= windowMs then
+    count = (prev.count or 0) + 1
+    firstAttempt = prev.firstAttempt
+  end
+end
+local entry = {
+  count = count,
+  firstAttempt = firstAttempt,
+  lastAttempt = now
+}
+if count >= maxAttempts then
+  entry.lockoutUntil = now + windowMs
+end
+redis.call('SETEX', KEYS[1], ttl, cjson.encode(entry))
+return count
+`
+
 async function registerFailedAttempt(
   redis: ReturnType<typeof getRedis>,
   key: string,
   now: number,
   maxAttempts: number
 ): Promise<number> {
-  const existing = await redis.get(key)
-  let count = 1
-  let firstAttempt = now
-  if (existing) {
-    const prev = JSON.parse(existing) as FailedAttemptEntry
-    if (now - prev.firstAttempt <= RATE_LIMIT_WINDOW_MS) {
-      count = prev.count + 1
-      firstAttempt = prev.firstAttempt
-    }
-  }
-  const entry: FailedAttemptEntry = {
-    count,
-    firstAttempt,
-    lastAttempt: now,
-    lockoutUntil: count >= maxAttempts ? now + RATE_LIMIT_WINDOW_MS : undefined,
-  }
-  await redis.setex(key, RATE_LIMIT_TTL_SECONDS, JSON.stringify(entry))
-  return count
+  const count = await redis.eval(
+    REGISTER_FAILED_ATTEMPT_SCRIPT,
+    1,
+    key,
+    String(now),
+    String(RATE_LIMIT_WINDOW_MS),
+    String(maxAttempts),
+    String(RATE_LIMIT_TTL_SECONDS)
+  )
+  return Number(count) || 1
 }
 
 export async function POST(
@@ -155,16 +174,22 @@ export async function POST(
       select: {
         id: true,
         title: true,
+        status: true,
+        authMode: true,
         sharePassword: true,
       },
     })
 
-    if (!project) {
+    if (!project || project.status === 'ARCHIVED') {
       return NextResponse.json({ error: shareMessages?.accessDenied || 'Access denied' }, { status: 403 })
     }
 
+    if (project.authMode !== 'PASSWORD' && project.authMode !== 'BOTH') {
+      return NextResponse.json({ error: shareMessages?.accessDenied || 'Password login is not enabled for this project' }, { status: 403 })
+    }
+
     if (!project.sharePassword) {
-      return NextResponse.json({ success: true })
+      return NextResponse.json({ error: shareMessages?.accessDenied || 'Access denied' }, { status: 403 })
     }
 
     let isValid = false

@@ -262,15 +262,18 @@ export async function DELETE(
         }
       }
 
-      if (video.originalStoragePath) {
-        await deleteFile(video.originalStoragePath)
-      }
-
-      if (video.preview1080Path) {
-        await deleteFile(video.preview1080Path)
-      }
-      if (video.preview720Path) {
-        await deleteFile(video.preview720Path)
+      for (const p of [
+        video.originalStoragePath,
+        video.preview2160Path,
+        video.preview1080Path,
+        video.preview720Path,
+        video.cleanPreview2160Path,
+        video.cleanPreview1080Path,
+        video.cleanPreview720Path,
+      ]) {
+        if (p) {
+          await deleteFile(p)
+        }
       }
 
       if (video.thumbnailPath) {

@@ -15,6 +15,19 @@ export function isS3Mode(): boolean {
 }
 
 /**
+ * Directory for in-progress TUS uploads.
+ * In local FS mode this lives inside STORAGE_ROOT so `rename()` into final storage
+ * stays on the same filesystem (O(1), no cross-device copy) and the worker container
+ * shares the same volume for orphaned-upload cleanup.
+ */
+export function getTusUploadDir(): string {
+  if (isS3Mode()) {
+    return '/tmp/vitransfer-tus-uploads'
+  }
+  return path.join(STORAGE_ROOT, '.tus-tmp')
+}
+
+/**
  * Resolve symlinks on the deepest existing ancestor of a path, then re-append
  * the not-yet-created segments. Paths for new uploads do not exist yet, so
  * realpathSync cannot be called on them directly.
@@ -37,28 +50,52 @@ function resolveRealPath(target: string): string {
 
 /**
  * Validate a relative storage path against STORAGE_ROOT.
- * Guards against null bytes, URL-encoded traversal, backslashes, .. sequences,
- * and symlinks that point outside the storage root.
+ * Guards against null bytes, backslashes, .. traversal segments, root deletion,
+ * internal .tus-tmp access, and symlinks that point outside the storage root.
  */
 function validatePath(filePath: string): string {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('Invalid file path - empty path')
+  }
   if (filePath.includes('\0')) throw new Error('Invalid file path - null byte detected')
 
-  let decoded = filePath
-  try {
-    decoded = decodeURIComponent(decoded)
-    decoded = decodeURIComponent(decoded) // double-decode catches %252e%252e etc.
-  } catch {
-    decoded = filePath
+  const normalizedSlashes = filePath.replace(/\\/g, '/')
+  const rawSegments = normalizedSlashes.split('/')
+  for (const seg of rawSegments) {
+    if (seg === '..') {
+      throw new Error('Invalid file path - path traversal detected')
+    }
+    if (seg === '.tus-tmp') {
+      throw new Error('Invalid file path - reserved internal directory')
+    }
   }
 
-  decoded = decoded.replace(/\\/g, '/')
-  while (decoded.includes('..')) decoded = decoded.replace(/\.\./g, '')
+  // Also reject percent-encoded traversal (e.g. %2e%2e / %252e%252e) without mutating normal % filenames
+  let probe = filePath
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(probe)
+      if (next === probe) break
+      probe = next
+    } catch {
+      break
+    }
+    const probeSegs = probe.replace(/\\/g, '/').split('/')
+    if (probeSegs.includes('..') || probeSegs.includes('.tus-tmp') || probe.includes('\0')) {
+      throw new Error('Invalid file path - encoded path traversal detected')
+    }
+  }
 
-  const fullPath = path.join(STORAGE_ROOT, path.normalize(decoded))
+  const relativePath = path.normalize(normalizedSlashes).replace(/^\/+/, '')
+  if (!relativePath || relativePath === '.' || relativePath.startsWith('..')) {
+    throw new Error('Invalid file path - cannot reference storage root')
+  }
+
+  const fullPath = path.join(STORAGE_ROOT, relativePath)
   const realPath = resolveRealPath(fullPath)
   const realRoot = resolveRealPath(STORAGE_ROOT)
 
-  if (!realPath.startsWith(realRoot + path.sep) && realPath !== realRoot) {
+  if (!realPath.startsWith(realRoot + path.sep)) {
     throw new Error('Invalid file path - path traversal detected')
   }
 
@@ -89,7 +126,12 @@ export async function uploadFile(
 
   const inputStream = Buffer.isBuffer(stream) ? Readable.from(stream) : stream
   const writeStream = fs.createWriteStream(fullPath)
-  await pipeline(inputStream, writeStream)
+  try {
+    await pipeline(inputStream, writeStream)
+  } catch (err) {
+    await fs.promises.unlink(fullPath).catch(() => {})
+    throw err
+  }
 
   const stats = await fs.promises.stat(fullPath)
   if (stats.size !== size) {
@@ -137,7 +179,12 @@ export async function moveFile(
   } catch (err: any) {
     if (err?.code !== 'EXDEV') throw err
     // Cross-device — copy then unlink
-    await fs.promises.copyFile(tempPath, fullPath)
+    try {
+      await fs.promises.copyFile(tempPath, fullPath)
+    } catch (copyErr) {
+      await fs.promises.unlink(fullPath).catch(() => {})
+      throw copyErr
+    }
     await fs.promises.unlink(tempPath).catch(() => {})
   }
 

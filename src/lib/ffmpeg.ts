@@ -26,38 +26,43 @@ export interface VideoMetadata {
   codec?: string
 }
 
+const MAX_STDERR_BYTES = 16 * 1024
+const FFPROBE_TIMEOUT_MS = 60_000
+const FFMPEG_THUMBNAIL_TIMEOUT_MS = 120_000
+const FFMPEG_TRANSCODE_TIMEOUT_MS = (() => {
+  const v = Number(process.env.FFMPEG_TIMEOUT_MS)
+  return Number.isFinite(v) && v >= 60_000 ? v : 2 * 60 * 60 * 1000 // 2 hours default
+})()
+
+function appendStderrTail(buf: string, chunk: string): string {
+  const combined = buf + chunk
+  return combined.length > MAX_STDERR_BYTES ? combined.slice(-MAX_STDERR_BYTES) : combined
+}
+
+function escapeFfmpegFilterPath(filePath: string): string {
+  return filePath
+    .replace(/\\/g, '\\\\')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'")
+}
+
 /**
- * Validate and sanitize watermark text for FFmpeg
- * Defense-in-depth: validates even if upstream validation exists
- *
- * @param text - The watermark text to validate
- * @returns Sanitized text safe for FFmpeg
- * @throws Error if text contains invalid characters or exceeds length limit
+ * Sanitize watermark text for FFmpeg drawtext with `textfile` + `expansion=none`.
+ * Allows UTF-8 characters (umlauts, punctuation, etc.), strips control characters,
+ * normalizes whitespace, and truncates safely to 100 characters instead of failing transcoding.
  */
-function validateAndSanitizeWatermarkText(text: string): string {
-  if (text.length > 100) {
-    throw new Error('Watermark text exceeds 100 character limit')
+export function validateAndSanitizeWatermarkText(text: string): string {
+  const cleaned = text
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!cleaned) {
+    return 'PREVIEW'
   }
 
-  // Check for invalid characters (only alphanumeric, spaces, and safe punctuation)
-  const invalidChars = text.match(/[^a-zA-Z0-9\s\-_.()]/g)
-  if (invalidChars) {
-    const uniqueInvalid = [...new Set(invalidChars)].join(', ')
-    throw new Error(`Watermark text contains invalid characters: ${uniqueInvalid}`)
-  }
-
-  // Sanitize by removing any potentially dangerous characters (should be none at this point)
-  const sanitized = text.replace(/[^a-zA-Z0-9\s\-_.()]/g, '')
-
-  // Escape for FFmpeg drawtext filter (defense-in-depth)
-  // Escape all special characters that FFmpeg might interpret
-  return sanitized
-    .replace(/\\/g, '\\\\')  // Backslash first (prevents double-escaping)
-    .replace(/'/g, "\\'")    // Single quote
-    .replace(/:/g, '\\:')    // Colon (used in filter syntax)
-    .replace(/%/g, '\\%')    // Percent (used in FFmpeg expressions)
-    .replace(/\[/g, '\\[')   // Square brackets (used in filter syntax)
-    .replace(/\]/g, '\\]')
+  return cleaned.length > 100 ? cleaned.slice(0, 100).trimEnd() : cleaned
 }
 
 export async function getVideoMetadata(inputPath: string): Promise<VideoMetadata> {
@@ -75,9 +80,17 @@ export async function getVideoMetadata(inputPath: string): Promise<VideoMetadata
       logMessage('[FFPROBE DEBUG] Input file:', inputPath)
     }
 
-    const ffprobe = spawn(ffprobePath, args)
+    const ffprobe = spawn(ffprobePath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      ffprobe.kill('SIGKILL')
+      reject(new Error(`FFprobe timed out after ${FFPROBE_TIMEOUT_MS}ms`))
+    }, FFPROBE_TIMEOUT_MS)
 
     ffprobe.stdout.on('data', (data) => {
       const text = data.toString()
@@ -89,13 +102,16 @@ export async function getVideoMetadata(inputPath: string): Promise<VideoMetadata
 
     ffprobe.stderr.on('data', (data) => {
       const text = data.toString()
-      stderr += text
+      stderr = appendStderrTail(stderr, text)
       if (DEBUG) {
         logMessage('[FFPROBE STDERR]', text.trim())
       }
     })
 
     ffprobe.on('close', (code) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       if (DEBUG) {
         logMessage('[FFPROBE DEBUG] Process exited with code:', code)
       }
@@ -283,11 +299,12 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
       'bottom-right': { x: `w-text_w-${spacing}`, y: `h-text_h-${spacing}`, fs: cornerFontPx, shadow: 1 },
     }
 
+    const escapedWatermarkPath = escapeFfmpegFilterPath(watermarkTextFile)
     for (const pos of positions) {
       const coords = positionMap[pos]
       if (!coords) continue
       filters.push(
-        `drawtext=textfile='${watermarkTextFile}':fontfile=${font}:fontsize=${coords.fs}:fontcolor=white@${alpha}:x=${coords.x}:y=${coords.y}:shadowcolor=black@${shadowAlpha}:shadowx=${coords.shadow}:shadowy=${coords.shadow}`
+        `drawtext=textfile='${escapedWatermarkPath}':expansion=none:fontfile=${font}:fontsize=${coords.fs}:fontcolor=white@${alpha}:x=${coords.x}:y=${coords.y}:shadowcolor=black@${shadowAlpha}:shadowx=${coords.shadow}:shadowy=${coords.shadow}`
       )
     }
   }
@@ -332,14 +349,37 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
     logMessage('[FFMPEG DEBUG] Executing command:', 'nice -n 10', ffmpegPath, args.join(' '))
   }
 
+  const cleanupWatermark = () => {
+    if (watermarkTextFile && fs.existsSync(watermarkTextFile)) {
+      try {
+        const tmpDir = path.dirname(watermarkTextFile)
+        fs.unlinkSync(watermarkTextFile)
+        fs.rmdirSync(tmpDir)
+        if (DEBUG) {
+          logMessage('[FFMPEG DEBUG] Cleaned up watermark temp file:', watermarkTextFile)
+        }
+      } catch (cleanupErr) {
+        logError('Failed to cleanup watermark temp file:', cleanupErr)
+      }
+    }
+  }
+
   return new Promise((resolve, reject) => {
     // Run FFmpeg with lower CPU priority (nice 10) to prevent system freeze
-    // This allows other processes to remain responsive during video processing
-    // nice values: -20 (highest priority) to 19 (lowest priority), default is 0
+    // Close stdout ('ignore') so an unread pipe buffer can never deadlock FFmpeg
     const ffmpeg = spawn('nice', ['-n', '10', ffmpegPath, ...args], {
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'ignore', 'pipe']
     })
     let stderr = ''
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      ffmpeg.kill('SIGKILL')
+      cleanupWatermark()
+      reject(new Error(`FFmpeg transcode timed out after ${FFMPEG_TRANSCODE_TIMEOUT_MS}ms`))
+    }, FFMPEG_TRANSCODE_TIMEOUT_MS)
 
     if (DEBUG) {
       logMessage('[FFMPEG DEBUG] FFmpeg process spawned, PID:', ffmpeg.pid)
@@ -347,7 +387,7 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
 
     ffmpeg.stderr.on('data', (data) => {
       const text = data.toString()
-      stderr += text
+      stderr = appendStderrTail(stderr, text)
 
       if (DEBUG) {
         logMessage('[FFMPEG STDERR]', text.trim())
@@ -375,19 +415,10 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
     })
 
     ffmpeg.on('close', (code) => {
-      // Cleanup watermark temp file
-      if (watermarkTextFile && fs.existsSync(watermarkTextFile)) {
-        try {
-          const tmpDir = path.dirname(watermarkTextFile)
-          fs.unlinkSync(watermarkTextFile)
-          fs.rmdirSync(tmpDir)
-          if (DEBUG) {
-            logMessage('[FFMPEG DEBUG] Cleaned up watermark temp file:', watermarkTextFile)
-          }
-        } catch (cleanupErr) {
-          logError('Failed to cleanup watermark temp file:', cleanupErr)
-        }
-      }
+      clearTimeout(timer)
+      cleanupWatermark()
+      if (settled) return
+      settled = true
 
       if (DEBUG) {
         logMessage('[FFMPEG DEBUG] Process exited with code:', code)
@@ -408,16 +439,10 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
     })
 
     ffmpeg.on('error', (err) => {
-      // Cleanup watermark temp file and directory on error
-      if (watermarkTextFile && fs.existsSync(watermarkTextFile)) {
-        try {
-          const tmpDir = path.dirname(watermarkTextFile)
-          fs.unlinkSync(watermarkTextFile)
-          fs.rmdirSync(tmpDir)
-        } catch (cleanupErr) {
-          logError('Failed to cleanup watermark temp file:', cleanupErr)
-        }
-      }
+      clearTimeout(timer)
+      cleanupWatermark()
+      if (settled) return
+      settled = true
 
       if (DEBUG) {
         logError('[FFMPEG DEBUG] Failed to spawn FFmpeg:', err)
@@ -458,9 +483,17 @@ export async function generateThumbnail(
   return new Promise((resolve, reject) => {
     // Run with lower CPU priority to keep system responsive
     const ffmpeg = spawn('nice', ['-n', '10', ffmpegPath, ...args], {
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'ignore', 'pipe']
     })
     let stderr = ''
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      ffmpeg.kill('SIGKILL')
+      reject(new Error(`FFmpeg thumbnail generation timed out after ${FFMPEG_THUMBNAIL_TIMEOUT_MS}ms`))
+    }, FFMPEG_THUMBNAIL_TIMEOUT_MS)
 
     if (DEBUG) {
       logMessage('[FFMPEG DEBUG] Thumbnail process spawned, PID:', ffmpeg.pid)
@@ -468,13 +501,16 @@ export async function generateThumbnail(
 
     ffmpeg.stderr.on('data', (data) => {
       const text = data.toString()
-      stderr += text
+      stderr = appendStderrTail(stderr, text)
       if (DEBUG) {
         logMessage('[FFMPEG THUMBNAIL STDERR]', text.trim())
       }
     })
 
     ffmpeg.on('close', (code) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       if (DEBUG) {
         logMessage('[FFMPEG DEBUG] Thumbnail process exited with code:', code)
       }
@@ -493,6 +529,9 @@ export async function generateThumbnail(
     })
 
     ffmpeg.on('error', (err) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       if (DEBUG) {
         logError('[FFMPEG DEBUG] Failed to spawn FFmpeg for thumbnail:', err)
       }
@@ -519,15 +558,26 @@ export async function generateWaveformImage(
 
   return new Promise((resolve, reject) => {
     const ffmpeg = spawn('nice', ['-n', '10', ffmpegPath, ...args], {
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'ignore', 'pipe']
     })
     let stderr = ''
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      ffmpeg.kill('SIGKILL')
+      reject(new Error(`FFmpeg waveform generation timed out after ${FFMPEG_THUMBNAIL_TIMEOUT_MS}ms`))
+    }, FFMPEG_THUMBNAIL_TIMEOUT_MS)
 
     ffmpeg.stderr.on('data', (data) => {
-      stderr += data.toString()
+      stderr = appendStderrTail(stderr, data.toString())
     })
 
     ffmpeg.on('close', (code) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       if (code === 0) {
         resolve()
       } else {
@@ -536,6 +586,9 @@ export async function generateWaveformImage(
     })
 
     ffmpeg.on('error', (err) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       reject(new Error(`Failed to start FFmpeg: ${err.message}`))
     })
   })

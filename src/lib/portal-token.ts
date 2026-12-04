@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken'
 import crypto from 'crypto'
 import { getRedis } from './redis'
 import { getClientSessionTimeoutSeconds } from './settings'
+import { isEmailSessionRevoked } from './session-invalidation'
 
 export interface PortalSessionPayload extends jwt.JwtPayload {
   type: 'portal'
@@ -38,6 +39,8 @@ export async function verifyPortalSession(token: string): Promise<PortalSessionP
     if (decoded.type !== 'portal') return null
     if (!decoded.sessionId || !decoded.email) return null
     if (await isPortalSessionRevoked(decoded.sessionId)) return null
+    const issuedAtMs = typeof decoded.iat === 'number' ? decoded.iat * 1000 : undefined
+    if (await isEmailSessionRevoked(decoded.email, issuedAtMs)) return null
     return decoded
   } catch {
     return null

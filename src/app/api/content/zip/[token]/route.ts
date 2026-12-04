@@ -6,6 +6,7 @@ import { getRedis, consumeTokenAtomically } from '@/lib/redis'
 import { getClientIpAddress } from '@/lib/utils'
 import { getDownloadLinkSettings } from '@/lib/settings'
 import { logSecurityEvent, trackVideoAccess } from '@/lib/video-access'
+import { isShareAccessRevoked } from '@/lib/session-invalidation'
 import { ZipArchive } from 'archiver'
 import { Readable } from 'stream'
 import crypto from 'crypto'
@@ -90,9 +91,14 @@ export async function GET(
       return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
     }
 
-    // Photo-only delivery: zip links minted before the switch was turned on stop working too
-    if (tokenData.isAdmin !== true && video.project.photoOnlyShare) {
-      return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
+    // Photo-only delivery, archived projects, and revoked sessions: minted zip links stop working too
+    if (tokenData.isAdmin !== true) {
+      if (video.project.photoOnlyShare || video.project.status === 'ARCHIVED') {
+        return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
+      }
+      if (await isShareAccessRevoked({ sessionId, projectId, issuedAtMs: tokenData.createdAt })) {
+        return NextResponse.json({ error: shareMessages.invalidOrExpiredDownloadLink || 'Invalid or expired download link' }, { status: 403 })
+      }
     }
 
     const assets = await prisma.videoAsset.findMany({
@@ -141,16 +147,46 @@ export async function GET(
       logError('ZIP archive error:', err)
     })
 
+    const sanitizeZipSegment = (raw: string, fallback: string): string => {
+      const cleaned = raw
+        .replace(/[\x00/\\:]/g, '_')
+        .replace(/^\.+/, '')
+        .replace(/\.\./g, '_')
+        .trim()
+      return cleaned || fallback
+    }
+
+    const usedNames = new Set<string>()
+    const uniqueEntryName = (rawName: string, fallback: string): string => {
+      const safe = sanitizeZipSegment(rawName, fallback)
+      if (!usedNames.has(safe)) {
+        usedNames.add(safe)
+        return safe
+      }
+      const dot = safe.lastIndexOf('.')
+      const base = dot > 0 ? safe.slice(0, dot) : safe
+      const ext = dot > 0 ? safe.slice(dot) : ''
+      let counter = 1
+      let candidate = `${base}_${counter}${ext}`
+      while (usedNames.has(candidate)) {
+        counter += 1
+        candidate = `${base}_${counter}${ext}`
+      }
+      usedNames.add(candidate)
+      return candidate
+    }
+
     let appendedCount = 0
     if (includeVideo && video.originalStoragePath) {
-      const ext = video.originalFileName?.match(/\.[^.]+$/)?.[0] || '.mp4'
-      const videoFileName = `${video.name}_${video.versionLabel}${ext}`
+      const ext = video.originalFileName?.match(/\.[^./\\]+$/)?.[0] || '.mp4'
+      const videoFileName = uniqueEntryName(`${video.name}_${video.versionLabel}${ext}`, `video${ext}`)
       archive.append(lazyDownloadFile(video.originalStoragePath), { name: videoFileName })
       appendedCount += 1
     }
 
     for (const asset of assets) {
-      archive.append(lazyDownloadFile(asset.storagePath), { name: asset.fileName })
+      const entryName = uniqueEntryName(asset.fileName, `asset_${asset.id}`)
+      archive.append(lazyDownloadFile(asset.storagePath), { name: entryName })
       appendedCount += 1
     }
 

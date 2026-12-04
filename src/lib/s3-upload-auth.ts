@@ -9,31 +9,53 @@ interface S3UploadTarget {
   photoId?: string
 }
 
+export type ResolvedUploadTarget =
+  | { kind: 'video'; id: string }
+  | { kind: 'asset'; id: string }
+  | { kind: 'projectUpload'; id: string }
+  | { kind: 'photo'; id: string }
+
 interface S3AuthSuccess {
   isAdmin: true
   s3Key: string
+  target: ResolvedUploadTarget
   errorResponse?: undefined
 }
 
 interface S3AuthShareSuccess {
   isAdmin: false
   s3Key: string
+  target: ResolvedUploadTarget
   errorResponse?: undefined
 }
 
 interface S3AuthFailure {
   isAdmin?: undefined
   s3Key?: undefined
+  target?: undefined
   errorResponse: NextResponse
 }
 
 export type S3AuthResult = S3AuthSuccess | S3AuthShareSuccess | S3AuthFailure
 
 /**
+ * Resolve and validate that exactly one upload target identifier was provided.
+ */
+export function resolveSingleUploadTarget(target: S3UploadTarget): ResolvedUploadTarget | null {
+  const candidates: ResolvedUploadTarget[] = []
+  if (target.videoId) candidates.push({ kind: 'video', id: target.videoId })
+  if (target.assetId) candidates.push({ kind: 'asset', id: target.assetId })
+  if (target.projectUploadId) candidates.push({ kind: 'projectUpload', id: target.projectUploadId })
+  if (target.photoId) candidates.push({ kind: 'photo', id: target.photoId })
+  if (candidates.length !== 1) return null
+  return candidates[0]
+}
+
+/**
  * Authenticate the request and verify upload ownership.
  *
  * For non-abort operations, pass `requireUploadPermission: true` to enforce
- * comment permission, guest blocking, and feature-flag checks
+ * comment permission, guest blocking, uncompleted state, and feature-flag checks
  * (allowReverseShare / allowClientAssetUpload).
  *
  * For abort operations, ownership is still verified but feature-flag checks
@@ -44,13 +66,13 @@ export async function verifyS3UploadAccess(
   target: S3UploadTarget,
   options: { requireUploadPermission?: boolean } = {}
 ): Promise<S3AuthResult> {
-  const { videoId, assetId, projectUploadId, photoId } = target
   const requireUploadPermission = options.requireUploadPermission ?? false
 
-  if (!videoId && !assetId && !projectUploadId && !photoId) {
+  const resolved = resolveSingleUploadTarget(target)
+  if (!resolved) {
     return {
       errorResponse: NextResponse.json(
-        { error: 'Missing required field: videoId, assetId, projectUploadId, or photoId' },
+        { error: 'Exactly one target is required: videoId, assetId, projectUploadId, or photoId' },
         { status: 400 }
       ),
     }
@@ -62,8 +84,15 @@ export async function verifyS3UploadAccess(
     return { errorResponse: NextResponse.json({ error: 'Authentication required' }, { status: 401 }) }
   }
 
+  let isAdmin = false
   const adminPayload = await verifyAdminAccessToken(bearer)
-  const isAdmin = !!adminPayload?.role && adminPayload.role === 'ADMIN'
+  if (adminPayload && adminPayload.role === 'ADMIN') {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: adminPayload.userId },
+      select: { role: true },
+    })
+    isAdmin = dbUser?.role === 'ADMIN'
+  }
 
   if (!isAdmin) {
     const sharePayload = await verifyShareToken(bearer)
@@ -72,15 +101,12 @@ export async function verifyS3UploadAccess(
     }
 
     // Share tokens cannot touch video or photo uploads (admin-only)
-    if (videoId || photoId) {
+    if (resolved.kind === 'video' || resolved.kind === 'photo') {
       return { errorResponse: NextResponse.json({ error: 'Admin access required' }, { status: 403 }) }
     }
 
     // Non-abort paths require comment permission and block guests
     if (requireUploadPermission) {
-      if (!assetId && !projectUploadId) {
-        return { errorResponse: NextResponse.json({ error: 'Share tokens can only upload assets or project files' }, { status: 403 }) }
-      }
       if (!sharePayload.permissions?.includes('comment')) {
         return { errorResponse: NextResponse.json({ error: 'Comment permission required' }, { status: 403 }) }
       }
@@ -90,10 +116,10 @@ export async function verifyS3UploadAccess(
     }
 
     // ── Verify ownership + feature flags for projectUploadId ─────────────────
-    if (projectUploadId) {
+    if (resolved.kind === 'projectUpload') {
       const projectUpload = await prisma.projectUpload.findUnique({
-        where: { id: projectUploadId },
-        select: { storagePath: true, projectId: true, uploadedBySessionId: true },
+        where: { id: resolved.id },
+        select: { storagePath: true, projectId: true, uploadedBySessionId: true, uploadCompletedAt: true },
       })
       if (!projectUpload) {
         return { errorResponse: NextResponse.json({ error: 'Upload record not found' }, { status: 404 }) }
@@ -105,85 +131,108 @@ export async function verifyS3UploadAccess(
         return { errorResponse: NextResponse.json({ error: 'Upload does not belong to your session' }, { status: 403 }) }
       }
       if (requireUploadPermission) {
+        if (projectUpload.uploadCompletedAt !== null) {
+          return { errorResponse: NextResponse.json({ error: 'Upload has already been completed' }, { status: 409 }) }
+        }
         const project = await prisma.project.findUnique({
           where: { id: sharePayload.projectId },
-          select: { allowReverseShare: true },
+          select: { allowReverseShare: true, status: true },
         })
-        if (!project?.allowReverseShare) {
+        if (!project || project.status === 'ARCHIVED') {
+          return { errorResponse: NextResponse.json({ error: 'Project is archived' }, { status: 403 }) }
+        }
+        if (!project.allowReverseShare) {
           return { errorResponse: NextResponse.json({ error: 'File submissions are not enabled for this project' }, { status: 403 }) }
         }
       }
-      return { isAdmin: false, s3Key: projectUpload.storagePath }
+      return { isAdmin: false, s3Key: projectUpload.storagePath, target: resolved }
     }
 
     // ── Verify ownership + feature flags for assetId ─────────────────────────
-    if (assetId) {
-      const asset = await prisma.videoAsset.findUnique({
-        where: { id: assetId },
-        select: {
-          storagePath: true,
-          uploadedBy: true,
-          uploadedBySessionId: true,
-          video: { select: { projectId: true } },
-        },
-      })
-      if (!asset) {
-        return { errorResponse: NextResponse.json({ error: 'Asset record not found' }, { status: 404 }) }
-      }
-      if (asset.uploadedBy !== 'client') {
-        return { errorResponse: NextResponse.json({ error: 'Access denied' }, { status: 403 }) }
-      }
-      if (asset.video.projectId !== sharePayload.projectId) {
-        return { errorResponse: NextResponse.json({ error: 'Asset does not belong to your project' }, { status: 403 }) }
-      }
-      if (asset.uploadedBySessionId !== sharePayload.sessionId) {
-        return { errorResponse: NextResponse.json({ error: 'Asset does not belong to your session' }, { status: 403 }) }
-      }
-      if (requireUploadPermission) {
-        const project = await prisma.project.findUnique({
-          where: { id: sharePayload.projectId },
-          select: { allowClientAssetUpload: true, photoOnlyShare: true },
-        })
-        if (!project?.allowClientAssetUpload || project.photoOnlyShare) {
-          return { errorResponse: NextResponse.json({ error: 'File attachments are not enabled for this project' }, { status: 403 }) }
-        }
-      }
-      return { isAdmin: false, s3Key: asset.storagePath }
+    const asset = await prisma.videoAsset.findUnique({
+      where: { id: resolved.id },
+      select: {
+        storagePath: true,
+        uploadedBy: true,
+        uploadedBySessionId: true,
+        uploadCompletedAt: true,
+        video: { select: { projectId: true } },
+      },
+    })
+    if (!asset) {
+      return { errorResponse: NextResponse.json({ error: 'Asset record not found' }, { status: 404 }) }
     }
+    if (asset.uploadedBy !== 'client') {
+      return { errorResponse: NextResponse.json({ error: 'Access denied' }, { status: 403 }) }
+    }
+    if (asset.video.projectId !== sharePayload.projectId) {
+      return { errorResponse: NextResponse.json({ error: 'Asset does not belong to your project' }, { status: 403 }) }
+    }
+    if (asset.uploadedBySessionId !== sharePayload.sessionId) {
+      return { errorResponse: NextResponse.json({ error: 'Asset does not belong to your session' }, { status: 403 }) }
+    }
+    if (requireUploadPermission) {
+      if (asset.uploadCompletedAt !== null) {
+        return { errorResponse: NextResponse.json({ error: 'Asset upload has already been completed' }, { status: 409 }) }
+      }
+      const project = await prisma.project.findUnique({
+        where: { id: sharePayload.projectId },
+        select: { allowClientAssetUpload: true, photoOnlyShare: true, status: true },
+      })
+      if (!project || project.status === 'ARCHIVED') {
+        return { errorResponse: NextResponse.json({ error: 'Project is archived' }, { status: 403 }) }
+      }
+      if (!project.allowClientAssetUpload || project.photoOnlyShare) {
+        return { errorResponse: NextResponse.json({ error: 'File attachments are not enabled for this project' }, { status: 403 }) }
+      }
+    }
+    return { isAdmin: false, s3Key: asset.storagePath, target: resolved }
   }
 
   // ── Admin path: resolve S3 key from DB ─────────────────────────────────────
-  if (videoId) {
+  if (resolved.kind === 'video') {
     const video = await prisma.video.findUnique({
-      where: { id: videoId },
-      select: { originalStoragePath: true },
+      where: { id: resolved.id },
+      select: { originalStoragePath: true, status: true },
     })
     if (!video) return { errorResponse: NextResponse.json({ error: 'Video record not found' }, { status: 404 }) }
-    return { isAdmin: true, s3Key: video.originalStoragePath }
+    if (requireUploadPermission && video.status !== 'UPLOADING') {
+      return { errorResponse: NextResponse.json({ error: 'Video is not in UPLOADING state' }, { status: 409 }) }
+    }
+    return { isAdmin: true, s3Key: video.originalStoragePath, target: resolved }
   }
 
-  if (assetId) {
+  if (resolved.kind === 'asset') {
     const asset = await prisma.videoAsset.findUnique({
-      where: { id: assetId },
-      select: { storagePath: true },
+      where: { id: resolved.id },
+      select: { storagePath: true, uploadCompletedAt: true },
     })
     if (!asset) return { errorResponse: NextResponse.json({ error: 'Asset record not found' }, { status: 404 }) }
-    return { isAdmin: true, s3Key: asset.storagePath }
+    if (requireUploadPermission && asset.uploadCompletedAt !== null) {
+      return { errorResponse: NextResponse.json({ error: 'Asset upload has already been completed' }, { status: 409 }) }
+    }
+    return { isAdmin: true, s3Key: asset.storagePath, target: resolved }
   }
 
-  if (photoId) {
+  if (resolved.kind === 'photo') {
     const photo = await prisma.photo.findUnique({
-      where: { id: photoId },
-      select: { storagePath: true },
+      where: { id: resolved.id },
+      select: { storagePath: true, uploadCompletedAt: true },
     })
     if (!photo) return { errorResponse: NextResponse.json({ error: 'Photo record not found' }, { status: 404 }) }
-    return { isAdmin: true, s3Key: photo.storagePath }
+    if (requireUploadPermission && photo.uploadCompletedAt !== null) {
+      return { errorResponse: NextResponse.json({ error: 'Photo upload has already been completed' }, { status: 409 }) }
+    }
+    return { isAdmin: true, s3Key: photo.storagePath, target: resolved }
   }
 
   const projectUpload = await prisma.projectUpload.findUnique({
-    where: { id: projectUploadId! },
-    select: { storagePath: true },
+    where: { id: resolved.id },
+    select: { storagePath: true, uploadCompletedAt: true },
   })
   if (!projectUpload) return { errorResponse: NextResponse.json({ error: 'Upload record not found' }, { status: 404 }) }
-  return { isAdmin: true, s3Key: projectUpload.storagePath }
+  if (requireUploadPermission && projectUpload.uploadCompletedAt !== null) {
+    return { errorResponse: NextResponse.json({ error: 'Upload has already been completed' }, { status: 409 }) }
+  }
+  return { isAdmin: true, s3Key: projectUpload.storagePath, target: resolved }
 }

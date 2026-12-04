@@ -6,10 +6,13 @@ const DANGEROUS_PROTOCOL = /^(javascript|data|vbscript):/i
 export async function proxy(request: NextRequest) {
   const url = request.nextUrl
 
-  // Sanitize returnUrl on the login page
+  // Sanitize returnUrl on the login page (block protocol-relative // and /\evil.com)
   if (url.pathname === '/login') {
     const returnUrl = url.searchParams.get('returnUrl')
-    if (returnUrl && (!returnUrl.startsWith('/') || returnUrl.startsWith('//'))) {
+    if (
+      returnUrl &&
+      (!returnUrl.startsWith('/') || returnUrl.startsWith('//') || returnUrl.startsWith('/\\'))
+    ) {
       url.searchParams.set('returnUrl', '/admin/projects')
       return NextResponse.redirect(url)
     }

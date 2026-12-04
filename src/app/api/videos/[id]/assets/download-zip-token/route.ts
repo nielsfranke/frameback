@@ -96,21 +96,22 @@ export async function POST(
       }
     }
 
-    // Verify all asset IDs belong to this video
+    // Verify all asset IDs belong to this video (dedupe duplicate IDs first)
+    const uniqueAssetIds = Array.from(new Set(assetIds))
     const assets = await prisma.videoAsset.findMany({
       where: {
-        id: { in: assetIds },
+        id: { in: uniqueAssetIds },
         videoId,
         uploadCompletedAt: { not: null },
       },
     })
 
     if (assets.length === 0) {
-  return NextResponse.json({ error: messages?.share?.noValidAssetsFound || 'No valid assets found' }, { status: 404 })
+      return NextResponse.json({ error: messages?.share?.noValidAssetsFound || 'No valid assets found' }, { status: 404 })
     }
 
-    if (assets.length !== assetIds.length) {
-  return NextResponse.json({ error: videoMessages.someAssetsInvalid || 'Some assets are invalid' }, { status: 400 })
+    if (assets.length !== uniqueAssetIds.length) {
+      return NextResponse.json({ error: videoMessages.someAssetsInvalid || 'Some assets are invalid' }, { status: 400 })
     }
 
     // Generate secure token

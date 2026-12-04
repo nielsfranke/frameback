@@ -3,6 +3,7 @@ import sharp from 'sharp'
 import { prisma } from '../lib/db'
 import { downloadFile, uploadFile } from '../lib/storage'
 import { generateThumbnail, generateWaveformImage } from '../lib/ffmpeg'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
@@ -86,8 +87,8 @@ export async function processProjectUpload(job: Job<ProjectUploadProcessingJob>)
 
   trackJob(uploadId)
   try {
-    // Download file to temp location
-    tempFilePath = path.join(TEMP_DIR, `${uploadId}-upload`)
+    // Download file to unique temp location per attempt
+    tempFilePath = path.join(TEMP_DIR, `${uploadId}-${randomUUID()}-upload`)
 
     if (DEBUG) {
       logMessage(`[WORKER DEBUG] Downloading project upload from: ${storagePath}`)
@@ -115,8 +116,22 @@ export async function processProjectUpload(job: Job<ProjectUploadProcessingJob>)
 
     let detectedMimeType = 'application/octet-stream'
 
+    // Active/scriptable types (HTML, XML/XHTML, SVG, JS) must never be stored
+    // as executable MIME types for user-uploaded files.
+    const ACTIVE_MIME_TYPES = new Set([
+      'text/html',
+      'application/xhtml+xml',
+      'application/xml',
+      'text/xml',
+      'image/svg+xml',
+      'text/javascript',
+      'application/javascript',
+      'application/ecmascript',
+    ])
+
     if (fileType) {
-      detectedMimeType = fileType.mime
+      const normalized = fileType.mime.toLowerCase().trim()
+      detectedMimeType = ACTIVE_MIME_TYPES.has(normalized) ? 'application/octet-stream' : normalized
       logMessage(`[WORKER] Project upload ${uploadId} MIME type detected: ${detectedMimeType}`)
     } else {
       // Some files (like .txt, .prproj) don't have detectable magic bytes

@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { rateLimit } from '@/lib/rate-limit'
 import { getClientIpAddress } from '@/lib/utils'
@@ -37,7 +38,7 @@ function renderErrorPage(heading: string, message: string, retryHref: string, re
 </div></div></body></html>`
 }
 
-function renderSuccessPage(token: string): string {
+function renderSuccessPage(token: string, nonce: string): string {
   // Token is base64url-encoded JWT — safe to embed inside a JSON.stringify wrapper.
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Signing in…</title>
@@ -48,7 +49,7 @@ function renderSuccessPage(token: string): string {
   p{font-size:14px;color:#a3a3a3;}
 </style></head>
 <body><div class="wrap"><p>Signing you in…</p></div>
-<script>
+<script nonce="${nonce}">
 (function(){
   try {
     localStorage.setItem('portal_session', ${JSON.stringify(token)});
@@ -148,12 +149,16 @@ export async function GET(request: NextRequest) {
       wasBlocked: false,
     })
 
-    return new NextResponse(renderSuccessPage(session.token), {
+    const nonce = crypto.randomBytes(16).toString('base64')
+    return new NextResponse(renderSuccessPage(session.token, nonce), {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`,
       },
     })
   } catch (error) {

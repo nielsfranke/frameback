@@ -6,6 +6,7 @@ import { getRedis, consumeTokenAtomically } from '@/lib/redis'
 import { getClientIpAddress } from '@/lib/utils'
 import { logSecurityEvent } from '@/lib/video-access'
 import { trackPhotoDownload } from '@/lib/photo-access'
+import { isShareAccessRevoked } from '@/lib/session-invalidation'
 import { getDownloadLinkSettings } from '@/lib/settings'
 import { ZipArchive } from 'archiver'
 import { Readable } from 'stream'
@@ -82,11 +83,20 @@ export async function GET(
 
     const project = await prisma.project.findUnique({
       where: { id: projectId },
-      select: { id: true, title: true },
+      select: { id: true, title: true, status: true },
     })
 
     if (!project) {
       return NextResponse.json({ error: photoMessages.accessDenied || 'Access denied' }, { status: 403 })
+    }
+
+    if (tokenData.isAdmin !== true) {
+      if (project.status === 'ARCHIVED') {
+        return NextResponse.json({ error: photoMessages.accessDenied || 'Access denied' }, { status: 403 })
+      }
+      if (await isShareAccessRevoked({ sessionId, projectId, issuedAtMs: tokenData.createdAt })) {
+        return NextResponse.json({ error: photoMessages.invalidOrExpiredDownloadLink || 'Invalid or expired download link' }, { status: 403 })
+      }
     }
 
     // Resolve photos per scope
@@ -154,11 +164,21 @@ export async function GET(
       return candidate
     }
 
+    const sanitizeZipSegment = (raw: string, fallback: string): string => {
+      const cleaned = raw
+        .replace(/[\x00/\\:]/g, '_')
+        .replace(/^\.+/, '')
+        .replace(/\.\./g, '_')
+        .trim()
+      return cleaned || fallback
+    }
+
     for (const photo of photos) {
       const folder = scope === 'project'
-        ? `${photo.album.name.replace(/[/\\:]/g, '_')}/`
+        ? `${sanitizeZipSegment(photo.album.name, 'album')}/`
         : ''
-      const entryName = uniqueEntryName(`${folder}${photo.fileName}`)
+      const safeFile = sanitizeZipSegment(photo.fileName, `photo_${photo.id}`)
+      const entryName = uniqueEntryName(`${folder}${safeFile}`)
       archive.append(lazyDownloadFile(photo.storagePath), { name: entryName })
     }
 

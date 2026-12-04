@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { useTranslations } from 'next-intl'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog'
 import { Button } from './ui/button'
@@ -134,6 +134,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
   const handleDragLeave = (e: React.DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return
     setIsDragging(false)
   }
 
@@ -154,7 +155,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
     }
   }
 
-  const addFiles = (files: File[]) => {
+  const addFiles = useCallback((files: File[]) => {
     if (files.length > 0) {
       const newUploads: PendingUpload[] = files.map(file => ({
         id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
@@ -167,7 +168,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
       }))
       setPendingUploads(prev => [...prev, ...newUploads])
     }
-  }
+  }, [])
 
   // Queue files dropped onto the section; the ref guard consumes each drop batch once
   const consumedInitialFiles = useRef<File[] | null>(null)
@@ -176,7 +177,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
       consumedInitialFiles.current = initialFiles
       addFiles(initialFiles)
     }
-  })
+  }, [isOpen, initialFiles, addFiles])
 
   const handleRemove = (id: string) => {
     const tusUpload = uploadRefs.current.get(id)
@@ -575,7 +576,11 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
-      <DialogContent className="sm:max-w-lg overflow-hidden" onPointerDownOutside={(e) => hasActiveUploads && e.preventDefault()}>
+      <DialogContent
+        className="sm:max-w-lg overflow-hidden"
+        onPointerDownOutside={(e) => hasActiveUploads && e.preventDefault()}
+        onEscapeKeyDown={(e) => hasActiveUploads && e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Upload className="w-5 h-5 text-primary" />
@@ -597,12 +602,20 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
           {/* Drop zone - only show when no active uploads */}
           {!hasActiveUploads && (
             <div
+              role="button"
+              tabIndex={0}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
               onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  fileInputRef.current?.click()
+                }
+              }}
               className={cn(
-                'border-2 border-dashed rounded-xl p-8 transition-all cursor-pointer text-center',
+                'border-2 border-dashed rounded-xl p-8 transition-all cursor-pointer text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 isDragging
                   ? 'border-primary bg-primary/5'
                   : 'border-border hover:border-primary/50 hover:bg-accent/30'
@@ -644,6 +657,8 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
                             variant="ghost"
                             size="icon"
                             onClick={() => handleRemove(upload.id)}
+                            aria-label={tc('remove')}
+                            title={tc('remove')}
                             className="h-9 w-9 shrink-0"
                           >
                             <X className="w-4 h-4" />
@@ -718,6 +733,8 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
                             variant="destructive"
                             size="sm"
                             onClick={() => handleRemove(upload.id)}
+                            aria-label={tc('cancel')}
+                            title={tc('cancel')}
                             className="h-8"
                           >
                             <X className="w-3 h-3" />

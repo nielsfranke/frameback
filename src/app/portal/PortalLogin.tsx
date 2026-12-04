@@ -24,7 +24,8 @@ export default function PortalLogin({ onSubmitted }: Props) {
     e.preventDefault()
     setError('')
 
-    if (!EMAIL_REGEX.test(email)) {
+    const trimmedEmail = email.trim()
+    if (!EMAIL_REGEX.test(trimmedEmail)) {
       setError(t('invalidEmail'))
       return
     }
@@ -34,10 +35,10 @@ export default function PortalLogin({ onSubmitted }: Props) {
       const res = await fetch('/api/portal/request-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: trimmedEmail }),
       })
       if (res.ok) {
-        onSubmitted(email)
+        onSubmitted(trimmedEmail)
         return
       }
       const data = await res.json().catch(() => ({}))
@@ -73,13 +74,15 @@ export default function PortalLogin({ onSubmitted }: Props) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               maxLength={255}
+              aria-invalid={!!error}
+              aria-describedby={error ? 'portal-email-error' : undefined}
               required
             />
           </div>
           {error && (
-            <p className="text-sm text-destructive" role="alert">{error}</p>
+            <p id="portal-email-error" className="text-sm text-destructive" role="alert">{error}</p>
           )}
-          <Button type="submit" disabled={loading || !email} className="w-full">
+          <Button type="submit" disabled={loading || !email.trim()} className="w-full">
             {loading ? t('sending') : t('submit')}
           </Button>
         </form>

@@ -7,9 +7,10 @@ import { formatDuration, formatFileSize } from '@/lib/utils'
 import { Button } from './ui/button'
 import { ReprocessModal } from './ReprocessModal'
 import { InlineEdit } from './InlineEdit'
-import { Trash2, CheckCircle2, XCircle, Pencil, Upload, Download, ChevronDown, ChevronUp, Eye, EyeOff } from 'lucide-react'
+import { Trash2, CheckCircle2, XCircle, Pencil, Upload, Download, ChevronDown, ChevronUp, Eye, EyeOff, X } from 'lucide-react'
 import { apiPost, apiPatch, apiDelete, apiFetch } from '@/lib/api-client'
 import ReviewRequestControl from '@/components/ReviewRequestControl'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import { VideoAssetUploadQueue } from './VideoAssetUploadQueue'
 import { VideoAssetList } from './VideoAssetList'
 import { logError } from '@/lib/logging'
@@ -34,6 +35,9 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
   const [reprocessing, setReprocessing] = useState(false)
   const [uploadingAssetsFor, setUploadingAssetsFor] = useState<string | null>(null)
   const [assetRefreshTrigger, setAssetRefreshTrigger] = useState(0)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [confirmApproval, setConfirmApproval] = useState<{ videoId: string; currentlyApproved: boolean } | null>(null)
 
   const [expandedVersions, setExpandedVersions] = useState<Set<string>>(() => {
     const sorted = [...initialVideos].sort((a, b) => b.version - a.version)
@@ -54,41 +58,31 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
     }
   }, [initialVideos, showAllVersions])
 
-  const handleDelete = async (videoId: string) => {
-    // Prevent double-clicks during deletion
-    if (deletingId) return
-
-    if (!confirm(t('deleteConfirm'))) {
-      return
-    }
-
+  const executeDelete = async (videoId: string) => {
+    if (deletingId) return false
+    setActionError(null)
     setDeletingId(videoId)
 
     // Optimistically remove from UI immediately
     setVideos(prev => prev.filter(v => v.id !== videoId))
 
-    apiDelete(`/api/videos/${videoId}`)
-      .then(() => {
-        onRefresh?.()
-      })
-      .catch(() => {
-        // Restore video on error
-        setVideos(initialVideos)
-        alert(t('failedToDelete'))
-      })
-      .finally(() => {
-        setDeletingId(null)
-      })
+    try {
+      await apiDelete(`/api/videos/${videoId}`)
+      onRefresh?.()
+      return true
+    } catch {
+      // Restore video on error
+      setVideos(initialVideos)
+      setActionError(t('failedToDelete'))
+      return false
+    } finally {
+      setDeletingId(null)
+    }
   }
 
-  const handleToggleApproval = async (videoId: string, currentlyApproved: boolean) => {
-    // Prevent double-clicks during approval toggle
-    if (approvingId) return
-
-    if (!confirm(currentlyApproved ? t('confirmUnapproveVideo') : t('confirmApproveVideo'))) {
-      return
-    }
-
+  const executeToggleApproval = async (videoId: string, currentlyApproved: boolean) => {
+    if (approvingId) return false
+    setActionError(null)
     setApprovingId(videoId)
 
     // Optimistically update UI immediately
@@ -96,23 +90,32 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
       v.id === videoId ? { ...v, approved: !currentlyApproved } as Video : v
     ))
 
-    // Trigger immediate UI update for comment section approval banner
-    window.dispatchEvent(new CustomEvent('videoApprovalChanged'))
+    try {
+      await apiPatch(`/api/videos/${videoId}`, { approved: !currentlyApproved })
+      // Notify listeners only after the server has persisted the change
+      window.dispatchEvent(new CustomEvent('videoApprovalChanged'))
+      onRefresh?.()
+      return true
+    } catch {
+      // Revert optimistic update on error
+      setVideos(prev => prev.map(v =>
+        v.id === videoId ? { ...v, approved: currentlyApproved } as Video : v
+      ))
+      setActionError(currentlyApproved ? t('failedToUnapproveVideo') : t('failedToApproveVideo'))
+      return false
+    } finally {
+      setApprovingId(null)
+    }
+  }
 
-    apiPatch(`/api/videos/${videoId}`, { approved: !currentlyApproved })
-      .then(() => {
-        onRefresh?.()
-      })
-      .catch(() => {
-        // Revert optimistic update on error
-        setVideos(prev => prev.map(v =>
-          v.id === videoId ? { ...v, approved: currentlyApproved } as Video : v
-        ))
-        alert(currentlyApproved ? t('failedToUnapproveVideo') : t('failedToApproveVideo'))
-      })
-      .finally(() => {
-        setApprovingId(null)
-      })
+  const handleDelete = (videoId: string) => {
+    if (deletingId) return
+    setConfirmDeleteId(videoId)
+  }
+
+  const handleToggleApproval = (videoId: string, currentlyApproved: boolean) => {
+    if (approvingId) return
+    setConfirmApproval({ videoId, currentlyApproved })
   }
 
   const handleStartEdit = (videoId: string, currentLabel: string) => {
@@ -127,10 +130,11 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
 
   const handleSaveEdit = async (videoId: string) => {
     if (!editValue.trim()) {
-      alert(t('videoNameEmpty'))
+      setActionError(t('videoNameEmpty'))
       return
     }
 
+    setActionError(null)
     // Show reprocessing modal since version label affects watermark
     setPendingVideoUpdate({ videoId, newLabel: editValue.trim() })
     setShowReprocessModal(true)
@@ -153,8 +157,8 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
       setPendingVideoUpdate(null)
       setShowReprocessModal(false)
       await onRefresh?.()
-    } catch (error) {
-      alert(t('failedToUpdateName'))
+    } catch {
+      setActionError(t('failedToUpdateName'))
     } finally {
       setSavingId(null)
     }
@@ -209,7 +213,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
       })
       .catch((error) => {
         logError('Download error:', error)
-        alert(error instanceof Error ? error.message : t('failedToGenerateDownload'))
+        setActionError(error instanceof Error ? error.message : t('failedToGenerateDownload'))
       })
       .finally(() => {
         setDownloadingId(null)
@@ -276,6 +280,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
           className="h-7 w-7"
           onClick={() => toggleVersion(video.id)}
           title={t('expandVersion')}
+          aria-label={t('expandVersion')}
         >
           <ChevronDown className="w-4 h-4" />
         </Button>
@@ -290,6 +295,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
               : "h-7 w-7 text-success hover:text-success hover:bg-success-visible"
             }
             title={(video as any).approved ? t('unapprove') : t('approve')}
+            aria-label={(video as any).approved ? t('unapprove') : t('approve')}
           >
             {(video as any).approved ? (
               <XCircle className="w-3.5 h-3.5" />
@@ -306,6 +312,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
             onClick={() => handleDelete(video.id)}
             disabled={deletingId === video.id}
             title={t('deleteVideo')}
+            aria-label={t('deleteVideo')}
           >
             <Trash2 className="w-3.5 h-3.5" />
           </Button>
@@ -363,6 +370,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                     className="h-5 w-5 flex-shrink-0 text-muted-foreground hover:bg-primary-visible hover:text-primary"
                     onClick={() => handleStartEdit(video.id, video.versionLabel)}
                     title={t('editVersionLabel')}
+                    aria-label={t('editVersionLabel')}
                   >
                     <Pencil className="w-3 h-3" />
                   </Button>
@@ -392,6 +400,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                 className="h-7 w-7"
                 onClick={() => toggleVersion(video.id)}
                 title={t('collapseVersion')}
+                aria-label={t('collapseVersion')}
               >
                 <ChevronUp className="w-3.5 h-3.5" />
               </Button>
@@ -407,6 +416,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                   : "text-success hover:text-success hover:bg-success-visible"
                 }`}
                 title={(video as any).approved ? t('unapproveVideo') : t('approveVideo')}
+                aria-label={(video as any).approved ? t('unapproveVideo') : t('approveVideo')}
               >
                 {(video as any).approved ? (
                   <XCircle className="w-3.5 h-3.5" />
@@ -422,6 +432,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                 className="h-7 w-7 text-blue-600 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-900/20"
                 onClick={() => setUploadingAssetsFor(uploadingAssetsFor === video.id ? null : video.id)}
                 title={t('uploadAssets')}
+                aria-label={t('uploadAssets')}
               >
                 <Upload className="w-3.5 h-3.5" />
               </Button>
@@ -434,6 +445,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                 onClick={() => handleDownloadVideo(video.id)}
                 disabled={downloadingId === video.id}
                 title={t('downloadVideo')}
+                aria-label={t('downloadVideo')}
               >
                 <Download className="w-3.5 h-3.5" />
               </Button>
@@ -446,6 +458,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                 onClick={() => handleDelete(video.id)}
                 disabled={deletingId === video.id}
                 title={t('deleteVideo')}
+                aria-label={t('deleteVideo')}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </Button>
@@ -537,13 +550,21 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
 
   return (
     <div className="space-y-4">
+      {actionError && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} aria-label={t('collapseVersion')} className="rounded p-0.5 hover:bg-destructive/15">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {/* Show all versions toggle - only show if more than 1 version */}
       {videos.length > 1 && (
         <div className="flex items-center justify-between pb-2 border-b">
           <span className="text-sm text-muted-foreground">
             {expandedVersions.size === videos.length
               ? `${t('showingAll')} ${videos.length} ${t('versions')}`
-              : `${videos.length - expandedVersions.size} ${t('older')} ${t('versionsCollapsed')}`
+              : t('olderVersionsCollapsed', { count: videos.length - expandedVersions.size })
             }
           </span>
           <Button
@@ -592,6 +613,25 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
         title={t('versionLabelChanged')}
         description={t('versionLabelWarning')}
         isSingleVideo={true}
+      />
+
+      <ConfirmDialog
+        open={!!confirmDeleteId}
+        onOpenChange={(o) => { if (!o) setConfirmDeleteId(null) }}
+        title={t('deleteVideo')}
+        description={t('deleteConfirm')}
+        confirmLabel={t('deleteVideo')}
+        destructive
+        onConfirm={() => confirmDeleteId ? executeDelete(confirmDeleteId) : false}
+      />
+
+      <ConfirmDialog
+        open={!!confirmApproval}
+        onOpenChange={(o) => { if (!o) setConfirmApproval(null) }}
+        title={confirmApproval?.currentlyApproved ? t('unapproveVideo') : t('approveVideo')}
+        description={confirmApproval?.currentlyApproved ? t('confirmUnapproveVideo') : t('confirmApproveVideo')}
+        confirmLabel={confirmApproval?.currentlyApproved ? t('unapprove') : t('approve')}
+        onConfirm={() => confirmApproval ? executeToggleApproval(confirmApproval.videoId, confirmApproval.currentlyApproved) : false}
       />
     </div>
   )

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
@@ -8,8 +8,9 @@ import { ChevronRight, Folder, FolderInput, MoreHorizontal, Pencil, Trash2 } fro
 import { useStudioData } from './StudioData'
 import { useStudioActions } from './useStudioActions'
 import { Menu } from './Menu'
+import { ConfirmDialog } from './ConfirmDialog'
 import { FolderMoveDialog, FolderNameDialog } from './FolderDialogs'
-import { canNestIn, childFolders, countInTree, DRAG_TYPE, folderPath, FOLDER_DRAG_TYPE, viewHref, type StudioFolder } from './views'
+import { canNestIn, childFolders, countInTreeMap, DRAG_TYPE, folderPath, FOLDER_DRAG_TYPE, viewHref, type StudioFolder } from './views'
 
 /** Drop projects (move) or a folder (nest) onto a target; null = top level / no folder */
 function useDrop() {
@@ -21,7 +22,10 @@ function useDrop() {
       const types = e.dataTransfer.types
       if (types.includes(DRAG_TYPE) || types.includes(FOLDER_DRAG_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(key) }
     },
-    onDragLeave: () => setOver((d) => (d === key ? null : d)),
+    onDragLeave: (e: React.DragEvent) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node)) return
+      setOver((d) => (d === key ? null : d))
+    },
     onDrop: (e: React.DragEvent) => {
       setOver(null)
       const raw = e.dataTransfer.getData(DRAG_TYPE)
@@ -69,6 +73,8 @@ export default function FolderBrowser({ parentId }: { parentId: string | null })
   const drop = useDrop()
   const [renaming, setRenaming] = useState<StudioFolder | null>(null)
   const [moving, setMoving] = useState<StudioFolder | null>(null)
+  const [deleting, setDeleting] = useState<StudioFolder | null>(null)
+  const treeCounts = useMemo(() => countInTreeMap(projects, folders), [projects, folders])
   const kids = childFolders(folders, parentId)
   if (kids.length === 0) return null
   return (
@@ -76,7 +82,7 @@ export default function FolderBrowser({ parentId }: { parentId: string | null })
       <h2 className="mb-2 text-xs font-semibold text-muted-foreground">{parentId ? t('subfolders') : t('folders')}</h2>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2">
         {kids.map((f) => {
-          const n = countInTree(projects, folders, f.id)
+          const n = treeCounts.get(f.id) ?? 0
           const sub = childFolders(folders, f.id).length
           return (
             <div
@@ -100,9 +106,7 @@ export default function FolderBrowser({ parentId }: { parentId: string | null })
                 items={[
                   { label: t('renameFolder'), icon: <Pencil className="h-4 w-4" />, onSelect: () => setRenaming(f) },
                   { label: t('moveTo'), icon: <FolderInput className="h-4 w-4" />, onSelect: () => setMoving(f) },
-                  { label: t('deleteFolder'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: async () => {
-                    if (window.confirm(t('deleteFolderConfirm', { name: f.name }))) await deleteFolder(f.id)
-                  } },
+                  { label: t('deleteFolder'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => setDeleting(f) },
                 ]}
               />
             </div>
@@ -111,6 +115,15 @@ export default function FolderBrowser({ parentId }: { parentId: string | null })
       </div>
       <FolderNameDialog open={!!renaming} onOpenChange={(o) => { if (!o) setRenaming(null) }} initial={renaming?.name ?? ''} title={t('renameFolder')} onSubmit={(name) => renameFolder(renaming!.id, name)} />
       <FolderMoveDialog folder={moving} onOpenChange={(o) => { if (!o) setMoving(null) }} />
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(o) => { if (!o) setDeleting(null) }}
+        title={t('deleteFolder')}
+        description={deleting ? t('deleteFolderConfirm', { name: deleting.name }) : undefined}
+        confirmLabel={t('deleteFolder')}
+        destructive
+        onConfirm={() => deleting ? deleteFolder(deleting.id) : false}
+      />
     </section>
   )
 }

@@ -1,14 +1,14 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { Archive, ChevronRight, Folder, Plus } from 'lucide-react'
+import { Archive, ChevronRight, CircleCheck, Clock, Folder, MessageSquare, Plus } from 'lucide-react'
 import { useStudioData } from './StudioData'
 import { useStudioActions } from './useStudioActions'
 import { FolderNameDialog } from './FolderDialogs'
-import { canNestIn, childFolders, countIn, countInTree, DRAG_TYPE, folderPath, FOLDER_DRAG_TYPE, sameView, viewFromParams, viewHref, type StudioFolder, type View } from './views'
+import { canNestIn, childFolders, countIn, countInTreeMap, DRAG_TYPE, folderPath, FOLDER_DRAG_TYPE, sameView, viewFromParams, viewHref, type StudioFolder, type View } from './views'
 
 const LAST_VIEW_KEY = 'studio:lastView'
 const OPEN_FOLDERS_KEY = 'studio:openFolders'
@@ -30,7 +30,7 @@ function Count({ n, hot, on }: { n: number; hot?: boolean; on: boolean }) {
   return <span className={`ml-auto text-xs tabular-nums ${on ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>{n}</span>
 }
 
-function Inner({ projectsLabel, projectsIcon }: { projectsLabel: string; projectsIcon: React.ReactNode }) {
+function Inner({ projectsLabel, projectsIcon, collapsed = false }: { projectsLabel: string; projectsIcon: React.ReactNode; collapsed?: boolean }) {
   const t = useTranslations('studio')
   const pathname = usePathname()
   const sp = useSearchParams()
@@ -40,6 +40,7 @@ function Inner({ projectsLabel, projectsIcon }: { projectsLabel: string; project
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [origin, setOrigin] = useState<View | null>(null)
   const [openIds, setOpenIds] = useState<Set<string>>(new Set())
+  const treeCounts = useMemo(() => countInTreeMap(projects, folders), [projects, folders])
   useEffect(() => {
     try { setOpenIds(new Set(JSON.parse(localStorage.getItem(OPEN_FOLDERS_KEY) ?? '[]') as string[])) } catch { /* private mode */ }
   }, [])
@@ -64,7 +65,10 @@ function Inner({ projectsLabel, projectsIcon }: { projectsLabel: string; project
       const types = e.dataTransfer.types
       if (types.includes(DRAG_TYPE) || types.includes(FOLDER_DRAG_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setDropTarget(key) }
     },
-    onDragLeave: () => setDropTarget((d) => (d === key ? null : d)),
+    onDragLeave: (e: React.DragEvent) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node)) return
+      setDropTarget((d) => (d === key ? null : d))
+    },
     onDrop: (e: React.DragEvent) => {
       setDropTarget(null)
       const raw = e.dataTransfer.getData(DRAG_TYPE)
@@ -129,11 +133,48 @@ function Inner({ projectsLabel, projectsIcon }: { projectsLabel: string; project
           >
             <Folder className="h-4 w-4 shrink-0" />
             <span className="truncate">{f.name}</span>
-            <Count n={countInTree(projects, folders, f.id)} on={on} />
+            <Count n={treeCounts.get(f.id) ?? 0} on={on} />
           </Link>
         </div>
         {expanded && kids.map((c) => folderNode(c, depth + 1))}
       </div>
+    )
+  }
+
+  if (collapsed) {
+    const feedbackCount = countIn(projects, { kind: 'feedback' })
+    const shortcuts: Array<{ v: View; label: string; icon: React.ReactNode; badge?: number }> = [
+      { v: { kind: 'all' }, label: projectsLabel, icon: projectsIcon },
+      { v: { kind: 'feedback' }, label: t('viewFeedback'), icon: <MessageSquare className="h-5 w-5 shrink-0" />, badge: feedbackCount },
+      { v: { kind: 'review' }, label: t('viewReview'), icon: <Clock className="h-5 w-5 shrink-0" /> },
+      { v: { kind: 'done' }, label: t('viewDone'), icon: <CircleCheck className="h-5 w-5 shrink-0" /> },
+      { v: { kind: 'nofolder' }, label: t('folders'), icon: <Folder className="h-5 w-5 shrink-0" /> },
+      { v: { kind: 'archive' }, label: t('archive'), icon: <Archive className="h-5 w-5 shrink-0" /> },
+    ]
+    return (
+      <>
+        {shortcuts.map(({ v, label, icon, badge }) => {
+          const on = isOn(v) || (v.kind === 'nofolder' && current?.kind === 'folder')
+          return (
+            <Link
+              key={v.kind}
+              href={viewHref(v)}
+              aria-current={on ? 'page' : undefined}
+              aria-label={label}
+              title={badge ? `${label} (${badge})` : label}
+              className={`relative flex items-center justify-center rounded-lg px-2 py-2 text-sm font-medium transition-colors ${on ? active : idle}`}
+            >
+              {icon}
+              {badge ? (
+                <span className={`absolute right-1 top-1 min-w-[16px] rounded-full px-1 text-center text-[10px] font-bold leading-4 tabular-nums ${on ? 'bg-primary-foreground text-primary' : 'bg-primary text-primary-foreground'}`}>
+                  {badge > 99 ? '99+' : badge}
+                </span>
+              ) : null}
+            </Link>
+          )
+        })}
+        <div className="mx-2 my-2 border-t border-border/60" />
+      </>
     )
   }
 
@@ -170,6 +211,6 @@ function Inner({ projectsLabel, projectsIcon }: { projectsLabel: string; project
 }
 
 /** Sidebar block for FEATURE_STUDIO_V2: views and folders nested under "Projekte". */
-export default function StudioNav(props: { projectsLabel: string; projectsIcon: React.ReactNode }) {
+export default function StudioNav(props: { projectsLabel: string; projectsIcon: React.ReactNode; collapsed?: boolean }) {
   return <Suspense fallback={null}><Inner {...props} /></Suspense>
 }

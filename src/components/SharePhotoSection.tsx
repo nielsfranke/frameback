@@ -53,7 +53,14 @@ export default function SharePhotoSection({ projectId, shareToken, allowPhotoDow
           </h2>
           <div className="flex-1" />
           {allowPhotoDownload && albums.length > 1 && (
-            <Button variant="outline" size="sm" onClick={() => downloadZip('project')} disabled={downloading}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => downloadZip('project')}
+              disabled={downloading}
+              aria-label={t('downloadAllAlbums', { count: albums.length })}
+              title={t('downloadAllAlbums', { count: albums.length })}
+            >
               {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               <span className="hidden sm:inline">{t('downloadAllAlbums', { count: albums.length })}</span>
             </Button>

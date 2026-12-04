@@ -36,6 +36,7 @@ export default function VideoComparison({
   onClose,
 }: VideoComparisonProps) {
   const t = useTranslations('videos')
+  const tc = useTranslations('common')
   const sorted = [...videoVersions].sort((a, b) => a.version - b.version)
 
   // Default: A = second-to-last (previous), B = last (latest)
@@ -180,7 +181,7 @@ export default function VideoComparison({
       a.removeEventListener('pause', onPause)
       a.removeEventListener('ended', onEnded)
     }
-  }, [videoUrlA])
+  }, [videoUrlA, mode, versionA?.id])
 
   // Handle metadata load — set duration, apply speed
   const handleLoadedMetadata = useCallback(() => {
@@ -197,8 +198,14 @@ export default function VideoComparison({
   // Keyboard shortcuts — match the main player exactly (Ctrl+ prefix)
   useEffect(() => {
     const handleKeyboard = (e: KeyboardEvent) => {
-      // Escape: close comparison (no Ctrl needed)
+      // Escape: close open selector dropdown first, then comparison
       if (e.key === 'Escape') {
+        e.preventDefault()
+        if (showSelectorA || showSelectorB) {
+          setShowSelectorA(false)
+          setShowSelectorB(false)
+          return
+        }
         onClose()
         return
       }
@@ -267,16 +274,15 @@ export default function VideoComparison({
     // Use capture phase like the main player
     window.addEventListener('keydown', handleKeyboard, { capture: true })
     return () => window.removeEventListener('keydown', handleKeyboard, { capture: true })
-  }, [onClose, togglePlayPause])
+  }, [onClose, togglePlayPause, showSelectorA, showSelectorB])
 
-  // Pause on unmount
+  // Pause on unmount (intentionally reads the latest mounted video refs at unmount time)
   useEffect(() => {
-    const videoA = videoRefA.current
-    const videoB = videoRefB.current
-
+    const refA = videoRefA
+    const refB = videoRefB
     return () => {
-      videoA?.pause()
-      videoB?.pause()
+      refA.current?.pause()
+      refB.current?.pause()
     }
   }, [])
 
@@ -293,7 +299,12 @@ export default function VideoComparison({
   }, [versionAIndex, versionBIndex, mode])
 
   return (
-    <div className="fixed inset-0 z-50 bg-background/95 backdrop-blur-sm flex flex-col">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('compareVersions')}
+      className="fixed inset-0 z-50 bg-background/95 backdrop-blur-sm flex flex-col"
+    >
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border flex-shrink-0">
         <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -310,17 +321,23 @@ export default function VideoComparison({
           {/* Version A Selector */}
           <div className="relative">
             <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={showSelectorA}
               onClick={() => { setShowSelectorA(!showSelectorA); setShowSelectorB(false) }}
               className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-blue-500/15 text-blue-500 rounded-md border border-blue-500/30 hover:bg-blue-500/25 transition-colors"
             >
               A: {versionA?.versionLabel}
-              <ChevronDown className="w-3 h-3" />
+              <ChevronDown className="w-3 h-3" aria-hidden="true" />
             </button>
             {showSelectorA && (
-              <div className="absolute top-full mt-1 right-0 bg-popover border border-border rounded-lg shadow-xl z-50 min-w-[120px] py-1">
+              <div role="listbox" className="absolute top-full mt-1 right-0 bg-popover border border-border rounded-lg shadow-xl z-50 min-w-[120px] py-1">
                 {sorted.map((v, i) => (
                   <button
                     key={v.id}
+                    type="button"
+                    role="option"
+                    aria-selected={i === versionAIndex}
                     onClick={() => { setVersionAIndex(i); setShowSelectorA(false) }}
                     disabled={i === versionBIndex}
                     className={`w-full px-3 py-1.5 text-left text-xs hover:bg-accent transition-colors ${
@@ -337,17 +354,23 @@ export default function VideoComparison({
           {/* Version B Selector */}
           <div className="relative">
             <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={showSelectorB}
               onClick={() => { setShowSelectorB(!showSelectorB); setShowSelectorA(false) }}
               className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-green-500/15 text-green-500 rounded-md border border-green-500/30 hover:bg-green-500/25 transition-colors"
             >
               B: {versionB?.versionLabel}
-              <ChevronDown className="w-3 h-3" />
+              <ChevronDown className="w-3 h-3" aria-hidden="true" />
             </button>
             {showSelectorB && (
-              <div className="absolute top-full mt-1 right-0 bg-popover border border-border rounded-lg shadow-xl z-50 min-w-[120px] py-1">
+              <div role="listbox" className="absolute top-full mt-1 right-0 bg-popover border border-border rounded-lg shadow-xl z-50 min-w-[120px] py-1">
                 {sorted.map((v, i) => (
                   <button
                     key={v.id}
+                    type="button"
+                    role="option"
+                    aria-selected={i === versionBIndex}
                     onClick={() => { setVersionBIndex(i); setShowSelectorB(false) }}
                     disabled={i === versionAIndex}
                     className={`w-full px-3 py-1.5 text-left text-xs hover:bg-accent transition-colors ${
@@ -361,7 +384,7 @@ export default function VideoComparison({
             )}
           </div>
 
-          <Button variant="ghost" size="sm" onClick={onClose} className="ml-1">
+          <Button variant="ghost" size="sm" onClick={onClose} aria-label={tc('close')} title={tc('close')} className="ml-1">
             <X className="w-4 h-4" />
           </Button>
         </div>

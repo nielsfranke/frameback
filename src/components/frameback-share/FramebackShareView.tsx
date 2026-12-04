@@ -7,9 +7,9 @@
  * Design: docs/redesign/PLAN.md §4 and prototype v2.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import {
-  AlertTriangle, Check, ChevronDown, Clock, Download, FileText, Film, HelpCircle, Image as ImageIcon, Layers, Lock, Pencil,
+  AlertTriangle, Check, ChevronDown, Clock, Download, FileText, Film, HelpCircle, Image as ImageIcon, Layers, Loader2, Lock, Pencil,
   RotateCcw, Send, Trash2, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -82,12 +82,13 @@ function download(url: string) {
   a.remove()
 }
 
-const fmtDate = (iso?: string | null) => !iso ? '' : new Date(iso).toLocaleDateString(typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined)
+const fmtDate = (iso?: string | null, locale?: string) => !iso ? '' : new Date(iso).toLocaleDateString(locale || undefined)
 
 export default function FramebackShareView({
   slug, project, shareToken, authenticatedName, reviewFlow, defaultQuality, onRefresh, onOpenPhotos,
 }: Props) {
   const t = useTranslations('fbShare')
+  const locale = useLocale()
   const player = useRef<PlayerHandle>(null)
   // Guest links are view-only: no comments, decisions, downloads or status (API omits them)
   const guest = !!project.isGuest
@@ -115,7 +116,16 @@ export default function FramebackShareView({
     return fromUrl && groups.some((g) => g.name === fromUrl) ? fromUrl : groups[0]?.name ?? null
   })
   const group = groups.find((g) => g.name === groupName) ?? groups[0]
-  const [versionId, setVersionId] = useState<string | null>(null)
+  const [versionId, setVersionId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null
+    const sp = new URL(window.location.href).searchParams
+    const vParam = sp.get('version')
+    if (!vParam || !group) return null
+    const match = group.versions.find(
+      (v) => v.id === vParam || String(v.version) === vParam || v.versionLabel === vParam
+    )
+    return match && match.id !== group.versions[0]?.id ? match.id : null
+  })
   const current = group?.versions[0]
   const selected = group?.versions.find((v) => v.id === versionId) ?? current
   const isOld = !!selected && !!current && selected.id !== current.id
@@ -126,6 +136,9 @@ export default function FramebackShareView({
   const [urlAttempt, setUrlAttempt] = useState(0)
   const [posters, setPosters] = useState<Record<string, string | null>>({})
   const [time, setTime] = useState(0)
+
+  // Deep-link support for ?t=<seconds> and ?comment=<id> (applied once on first ready load)
+  const deepLinkAppliedRef = useRef(false)
 
   // Stream URL per version. Re-requested when the approval changes (watermark vs clean file).
   useEffect(() => {
@@ -145,18 +158,45 @@ export default function FramebackShareView({
   }, [slug, shareToken, selected?.id, selected?.approved, defaultQuality, urlAttempt]) // eslint-disable-line react-hooks/exhaustive-deps
   const urlsReady = !!urls && urls.videoId === selected?.id
 
+  const posterKey = useMemo(() => groups.map((g) => g.versions[0].id).join(','), [groups])
   useEffect(() => {
+    if (!posterKey) return
     let cancelled = false
-    Promise.all(groups.map(async (g) => [g.versions[0].id, await posterUrl(slug, shareToken, g.versions[0].id)] as const))
-      .then((entries) => { if (!cancelled) setPosters(Object.fromEntries(entries)) })
+    const ids = posterKey.split(',').filter(Boolean)
+    Promise.allSettled(ids.map(async (id) => [id, await posterUrl(slug, shareToken, id)] as const))
+      .then((results) => {
+        if (cancelled) return
+        const entries = results
+          .filter((r): r is PromiseFulfilledResult<readonly [string, string | null]> => r.status === 'fulfilled')
+          .map((r) => r.value)
+        setPosters(Object.fromEntries(entries))
+      })
     return () => { cancelled = true }
-  }, [groups, slug, shareToken])
+  }, [posterKey, slug, shareToken])
+
+  const selectVersion = (v: ShareVideo | null) => {
+    const nextId = v && current && v.id !== current.id ? v.id : null
+    setVersionId(nextId)
+    setVerMenu(false)
+    setChangesNote('')
+    setEditing(null)
+    setHighlight(null)
+    setTyping(false)
+    const url = new URL(window.location.href)
+    if (v && nextId) url.searchParams.set('version', String(v.version))
+    else url.searchParams.delete('version')
+    window.history.replaceState(null, '', url)
+  }
 
   const pickGroup = (name: string) => {
     setGroupName(name)
     setVersionId(null)
     setNavOpen(false)
     setVerMenu(false)
+    setChangesNote('')
+    setEditing(null)
+    setHighlight(null)
+    setTyping(false)
     const url = new URL(window.location.href)
     url.searchParams.set('video', name)
     url.searchParams.delete('version')
@@ -167,7 +207,10 @@ export default function FramebackShareView({
   const nameKey = `fb:name:${slug}`
   const [name, setName] = useState('')
   const [welcome, setWelcome] = useState(false)
+  const welcomeCheckedRef = useRef<string | null>(null)
   useEffect(() => {
+    if (welcomeCheckedRef.current === slug) return
+    welcomeCheckedRef.current = slug
     let stored: string | null = null
     try { stored = localStorage.getItem(nameKey) } catch { /* private mode */ }
     const recipient = project.recipients?.find((r: any) => r.id === project.authenticatedRecipientId)
@@ -177,7 +220,7 @@ export default function FramebackShareView({
     let seen = false
     try { seen = localStorage.getItem(`fb:welcome:${slug}`) === '1' } catch { /* ignore */ }
     if (!project.isGuest && project.showClientTutorial !== false && !seen) setWelcome(true)
-  }, [nameKey, slug, authenticatedName, project.recipients, project.authenticatedRecipientId, project.showClientTutorial])
+  }, [nameKey, slug, authenticatedName, project.recipients, project.authenticatedRecipientId, project.showClientTutorial, project.isGuest])
   const closeWelcome = () => {
     if (name.trim()) saveName(name)
     try { localStorage.setItem(`fb:welcome:${slug}`, '1') } catch { /* ignore */ }
@@ -192,32 +235,56 @@ export default function FramebackShareView({
   // ---- comments ---------------------------------------------------------------
   const [comments, setComments] = useState<ShareComment[]>([])
   const feedback = project.feedbackEnabled !== false && !project.isGuest
+  const commentsAbortRef = useRef<AbortController | null>(null)
   const loadComments = useCallback(async () => {
     if (!feedback) return
-    const res = await fetch(`/api/share/${slug}/comments`, { headers: authHeaders(shareToken), cache: 'no-store' })
-    if (res.ok) setComments(await res.json())
+    commentsAbortRef.current?.abort()
+    const controller = new AbortController()
+    commentsAbortRef.current = controller
+    try {
+      const res = await fetch(`/api/share/${slug}/comments`, {
+        headers: authHeaders(shareToken),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (res.ok && !controller.signal.aborted) setComments(await res.json())
+    } catch {
+      // ignore abort / transient errors
+    }
   }, [feedback, slug, shareToken])
-  useEffect(() => { void loadComments() }, [loadComments])
+  useEffect(() => {
+    void loadComments()
+    return () => { commentsAbortRef.current?.abort() }
+  }, [loadComments])
 
   const fps = selected?.fps || 24
-  // Editable: written in this browser (server flag) or carrying my name (any device)
+  // Own comments stay visually marked (`isMine`) everywhere, while editing/deleting is
+  // intentionally disabled on superseded older versions (`isOld`) to preserve review history.
   const myName = name.replace(/\s+/g, ' ').trim().toLowerCase()
-  const withRights = useCallback((c: ShareComment): ShareComment => ({
-    ...c,
-    canEdit: !c.deleted && (!!c.canEdit || (!c.isInternal && !!myName && toPlainText(c.authorName || '').replace(/\s+/g, ' ').trim().toLowerCase() === myName)),
-    replies: c.replies?.map((r) => withRights(r)),
-  }), [myName])
-  const versionComments = useMemo(
+  type EnrichedComment = Omit<ShareComment, 'replies'> & { isMine: boolean; seconds: number; replies?: EnrichedComment[] }
+  const enrichComment = useCallback((c: ShareComment, fallbackSec = 0): EnrichedComment => {
+    const isMine = !c.isInternal && (!!c.canEdit || (!!myName && toPlainText(c.authorName || '').replace(/\s+/g, ' ').trim().toLowerCase() === myName))
+    const seconds = c.timecode ? timecodeToSeconds(c.timecode, fps) : fallbackSec
+    return {
+      ...c,
+      isMine,
+      seconds,
+      canEdit: !c.deleted && !isOld && isMine,
+      replies: c.replies?.map((r) => enrichComment(r, seconds)),
+    }
+  }, [myName, isOld, fps])
+  const versionComments = useMemo<EnrichedComment[]>(
     () => comments
       .filter((c) => c.videoId === selected?.id)
-      .map((c) => ({ ...withRights(c), seconds: c.timecode ? timecodeToSeconds(c.timecode, fps) : 0 }))
+      .map((c) => enrichComment(c, 0))
       .sort((a, b) => a.seconds - b.seconds),
-    [comments, selected?.id, fps, withRights]
+    [comments, selected?.id, enrichComment]
   )
   const markers: Marker[] = useMemo(() => {
     const bySecond = new Map<number, typeof versionComments>()
     for (const c of versionComments) {
-      if (c.deleted) continue
+      // Comments without a timestamp are stored as 00:00:00:00 (seconds === 0); do not clutter 0:00 with markers
+      if (c.deleted || c.seconds <= 0) continue
       const k = Math.floor(c.seconds)
       bySecond.set(k, [...(bySecond.get(k) ?? []), c])
     }
@@ -227,6 +294,7 @@ export default function FramebackShareView({
       label: list.length > 1 ? `${list.length} ${t('comments')}` : initials(list[0].authorName),
       count: list.length,
       studio: list[0].isInternal,
+      mine: list[0].isMine,
     }))
   }, [versionComments, t])
   const commentCountFor = (videoId: string) => comments.filter((c) => c.videoId === videoId && !c.deleted).length
@@ -262,6 +330,7 @@ export default function FramebackShareView({
   const draftKey = selected?.id ?? ''
   const [withTime, setWithTime] = useState(true)
   const [posting, setPosting] = useState(false)
+  const [savingEdit, setSavingEdit] = useState(false)
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
   const [highlight, setHighlight] = useState<string | null>(null)
   const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null)
@@ -317,9 +386,11 @@ export default function FramebackShareView({
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || t('failed'))
   }
   const saveEdit = async () => {
-    if (!editing?.text.trim()) return
+    if (!editing?.text.trim() || savingEdit) return
+    setSavingEdit(true)
     try { await mutate(`/api/comments/${editing.id}`, 'PATCH', { content: editing.text }); setEditing(null); await loadComments() }
     catch (e) { setToast({ text: e instanceof Error ? e.message : t('failed') }) }
+    finally { setSavingEdit(false) }
   }
   const remove = async (id: string) => {
     try {
@@ -328,13 +399,33 @@ export default function FramebackShareView({
       setToast({ text: t('commentDeleted'), undo: async () => { await mutate(`/api/comments/${id}/restore`, 'POST'); await loadComments() } })
     } catch (e) { setToast({ text: e instanceof Error ? e.message : t('failed') }) }
   }
-  const jumpTo = (c: { id: string; seconds: number }) => {
+  const jumpTo = useCallback((c: { id: string; seconds: number }) => {
     player.current?.seek(c.seconds)
     player.current?.pause()
     setHighlight(c.id)
     setTab('comments')
     setTimeout(() => document.getElementById(`fbc-${c.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 30)
-  }
+  }, [])
+
+  // Apply ?t= and ?comment= deep-links once the player URLs are ready
+  useEffect(() => {
+    if (!urlsReady || deepLinkAppliedRef.current || typeof window === 'undefined') return
+    deepLinkAppliedRef.current = true
+    const sp = new URL(window.location.href).searchParams
+    const commentParam = sp.get('comment')
+    const tParam = sp.get('t')
+    if (commentParam) {
+      setHighlight(commentParam)
+      setTab('comments')
+      setTimeout(() => document.getElementById(`fbc-${commentParam}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150)
+    }
+    if (tParam) {
+      const secs = Number(tParam)
+      if (Number.isFinite(secs) && secs >= 0) {
+        setTimeout(() => { player.current?.seek(secs) }, 120)
+      }
+    }
+  }, [urlsReady])
 
   // ---- decisions ------------------------------------------------------------
   const canDecide = !!selected && !isOld && !project.isGuest && project.clientCanApprove !== false && status === 'ready'
@@ -348,10 +439,8 @@ export default function FramebackShareView({
   const decisionKey = useRef(newIdempotencyKey())
   const openDialog = (d: 'approve' | 'changes') => {
     if (!selected || !canDecide) return
-    if (!target || target.videoId !== selected.id) {
-      decisionKey.current = newIdempotencyKey()
-      setTarget({ videoId: selected.id, version: selected.version, name: selected.name, versionLabel: selected.versionLabel, createdAt: selected.createdAt })
-    }
+    decisionKey.current = newIdempotencyKey()
+    setTarget({ videoId: selected.id, version: selected.version, name: selected.name, versionLabel: selected.versionLabel, createdAt: selected.createdAt })
     setDialog(d)
   }
   // Close a decision dialog when its target is no longer decidable (refresh, new version)
@@ -375,7 +464,7 @@ export default function FramebackShareView({
       })
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || t('failed'))
       setDialog(null)
-      setToast({ text: t('approvedToast', { name: target.name, version: target.versionLabel }) })
+      setToast({ text: t('approvedToast', { name: displayName(target.name), version: target.versionLabel }) })
       setTarget(null)
       await onRefresh()
     } catch (e) {
@@ -429,13 +518,17 @@ export default function FramebackShareView({
   const lockReason = project.allowAssetDownload === false
     ? t('downloadsDisabled')
     : isOld ? t('onlyApprovedVersion') : t('availableAfterApproval')
-  const tokenDownload = async (url: string, body: unknown = {}) => {
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
+  const tokenDownload = async (key: string, url: string, body: unknown = {}) => {
+    if (downloadingKey) return
+    setDownloadingKey(key)
     try {
       const res = await fetch(url, { method: 'POST', headers: authHeaders(shareToken, true), body: JSON.stringify(body) })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.url) throw new Error(data.error || t('failed'))
       download(data.url)
     } catch (e) { setToast({ text: e instanceof Error ? e.message : t('failed') }) }
+    finally { setDownloadingKey(null) }
   }
   const images = assets.filter((a) => a.category === 'image')
   const others = assets.filter((a) => a.category !== 'image')
@@ -443,15 +536,67 @@ export default function FramebackShareView({
   // ---- layout state -----------------------------------------------------------
   const [navOpen, setNavOpen] = useState(false)
   const [verMenu, setVerMenu] = useState(false)
+  const navRef = useRef<HTMLDivElement>(null)
+  const verMenuRef = useRef<HTMLDivElement>(null)
   const verBtn = useRef<HTMLButtonElement>(null)
   const [typing, setTyping] = useState(false)
   const typingHandlers = useMemo(() => [() => setTyping(true), () => setTyping(false)] as [() => void, () => void], [])
+
+  useEffect(() => { setTyping(false) }, [selected?.id, tab, isOld])
+
+  useEffect(() => {
+    if (!verMenu && !navOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (verMenu && verMenuRef.current && !verMenuRef.current.contains(e.target as Node)) setVerMenu(false)
+      if (navOpen && navRef.current && !navRef.current.contains(e.target as Node)) setNavOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (verMenu) { setVerMenu(false); verBtn.current?.focus() }
+        if (navOpen) setNavOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [verMenu, navOpen])
+
   const approvedCount = groups.filter((g) => isApproved(g.versions[0])).length
   const showNav = groups.length + (project.hasPhotos ? 1 : 0) > 1
   const showDecisionBar = canDecide
 
+  const headerBar = (
+    <header className="flex flex-none items-center gap-3 border-b bg-card px-4 py-2.5">
+      <BrandLogo height={28} />
+      <div className="flex min-w-0 flex-col">
+        <b className="truncate text-[15px]">{project.title}</b>
+        {(project.companyName || project.clientName) && <span className="truncate text-xs text-muted-foreground">{project.companyName || project.clientName}</span>}
+      </div>
+      <div className="ml-auto flex items-center gap-1">
+        <Button variant="ghost" size="sm" aria-label={t('help')} onClick={() => setDialog('help')}><HelpCircle className="h-4 w-4 sm:mr-1.5" /><span className="hidden sm:inline">{t('help')}</span></Button>
+        <LanguageToggle />
+        <ThemeToggle />
+      </div>
+    </header>
+  )
+
   if (!group || !selected) {
-    return <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground">{t('noVideos')}</div>
+    return (
+      <div className="flex min-h-screen flex-col bg-background">
+        {headerBar}
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center text-muted-foreground">
+          <p>{t('noVideos')}</p>
+          {project.hasPhotos && onOpenPhotos && (
+            <Button variant="outline" onClick={onOpenPhotos}>
+              <ImageIcon className="mr-2 h-4 w-4" />{t('openPhotos')}
+            </Button>
+          )}
+        </div>
+      </div>
+    )
   }
 
   const navList = (
@@ -528,28 +673,17 @@ export default function FramebackShareView({
   }
 
   return (
-    <div className={`flex min-h-screen flex-col bg-background ${showDecisionBar ? 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-0' : ''} ${typing ? 'fb-typing' : ''}`}>
+    <div className={`flex min-h-screen flex-col bg-background md:h-dvh md:overflow-hidden ${showDecisionBar ? 'pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-0' : ''} ${typing ? 'fb-typing' : ''}`}>
       {/* top bar */}
-      <header className="flex items-center gap-3 border-b bg-card px-4 py-2.5">
-        <BrandLogo height={28} />
-        <div className="flex min-w-0 flex-col">
-          <b className="truncate text-[15px]">{project.title}</b>
-          {(project.companyName || project.clientName) && <span className="truncate text-xs text-muted-foreground">{project.companyName || project.clientName}</span>}
-        </div>
-        <div className="ml-auto flex items-center gap-1">
-          <Button variant="ghost" size="sm" aria-label={t('help')} onClick={() => setDialog('help')}><HelpCircle className="h-4 w-4 sm:mr-1.5" /><span className="hidden sm:inline">{t('help')}</span></Button>
-          <LanguageToggle />
-          <ThemeToggle />
-        </div>
-      </header>
+      {headerBar}
 
-      <div className="flex flex-1 flex-col md:flex-row">
-        {showNav && <aside className="hidden w-[280px] flex-none border-r bg-card p-3 lg:block">{navList}</aside>}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {showNav && <aside className="hidden w-[280px] flex-none overflow-y-auto border-r bg-card p-3 lg:block">{navList}</aside>}
 
         {/* stage */}
-        <section className="flex min-w-0 flex-1 flex-col gap-3.5 p-4 md:p-5">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 p-4 md:overflow-y-auto md:p-5">
           {showNav && (
-            <div className="relative lg:hidden">
+            <div ref={navRef} className="relative lg:hidden">
               <button type="button" onClick={() => setNavOpen((o) => !o)} aria-expanded={navOpen} className="flex w-full items-center gap-3 rounded-xl border bg-card p-2 text-left">
                 <span className="aspect-video w-14 flex-none overflow-hidden rounded bg-muted">
                   {posters[current!.id] && <img src={posters[current!.id]!} alt="" className="h-full w-full object-cover" />}
@@ -558,14 +692,14 @@ export default function FramebackShareView({
                   {!guest && <span className={`text-xs ${statusDot[statusOf(current!, reviewFlow)]}`}>{t(`status.${statusOf(current!, reviewFlow)}`)}</span>}</span>
                 <span className="flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground">{t('itemsCount', { n: groups.length + (project.hasPhotos ? 1 : 0) })}<ChevronDown className="h-4 w-4" /></span>
               </button>
-              {navOpen && <div className="absolute inset-x-0 top-full z-40 mt-1.5 rounded-xl border bg-card p-1.5 shadow-xl">{navList}</div>}
+              {navOpen && <div className="absolute inset-x-0 top-full z-40 mt-1.5 max-h-[70vh] overflow-y-auto rounded-xl border bg-card p-1.5 shadow-xl">{navList}</div>}
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-xl font-semibold break-words">{displayName(group.name)}</h1>
             {group.versions.length > 1 ? (
-              <div className="relative">
+              <div ref={verMenuRef} className="relative">
                 <button ref={verBtn} type="button" onClick={() => setVerMenu((m) => !m)} aria-expanded={verMenu} aria-haspopup="menu" className="inline-flex h-9 items-center gap-2 rounded-lg border bg-card px-3 text-sm font-semibold">
                   {t('version', { n: selected.version })}
                   {!isOld && <span className="text-xs font-semibold text-success">· {t('current')}</span>}
@@ -573,12 +707,12 @@ export default function FramebackShareView({
                 </button>
                 {verMenu && (
                   <div role="menu" onKeyDown={(e) => { if (e.key === 'Escape') { setVerMenu(false); verBtn.current?.focus() } }}
-                    className="absolute left-0 top-11 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border bg-card p-1.5 shadow-xl">
+                    className="absolute left-0 top-11 z-30 max-h-[60vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-card p-1.5 shadow-xl">
                     {group.versions.map((v, i) => (
-                      <button key={v.id} role="menuitem" type="button" autoFocus={v.id === selected.id} onClick={() => { setVersionId(i === 0 ? null : v.id); setVerMenu(false); verBtn.current?.focus() }}
+                      <button key={v.id} role="menuitem" type="button" autoFocus={v.id === selected.id} onClick={() => { selectVersion(i === 0 ? null : v); verBtn.current?.focus() }}
                         className={`grid w-full grid-cols-[1fr_auto] gap-x-2 rounded-lg p-2.5 text-left hover:bg-muted ${v.id === selected.id ? 'bg-primary-visible' : ''}`}>
                         <b className="text-sm">{t('version', { n: v.version })}{i === 0 ? ` · ${t('current')}` : ''}</b>
-                        <span className="text-xs text-muted-foreground">{fmtDate(v.createdAt)}</span>
+                        <span className="text-xs text-muted-foreground">{fmtDate(v.createdAt, locale)}</span>
                         <small className="col-span-2 text-xs text-muted-foreground">{t('commentsCount', { n: commentCountFor(v.id) })}{v.versionNote ? ` · ${v.versionNote}` : ''}</small>
                       </button>
                     ))}
@@ -592,8 +726,8 @@ export default function FramebackShareView({
 
           {isOld ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warning-visible px-3.5 py-2.5 text-sm font-medium text-warning">
-              <span className="flex items-center gap-2"><AlertTriangle className="h-4 w-4" />{t('oldVersion', { n: current!.version })}</span>
-              <Button size="sm" variant="outline" onClick={() => setVersionId(null)}>{t('toCurrent')}</Button>
+              <span className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 flex-none" />{t('oldVersion', { n: current!.version })}</span>
+              <Button size="sm" variant="outline" className="bg-card text-foreground hover:bg-muted" onClick={() => selectVersion(null)}>{t('toCurrent')}</Button>
             </div>
           ) : selected.versionNote ? (
             <p className="m-0 text-sm text-muted-foreground"><b className="font-semibold text-foreground">{t('newIn', { n: selected.version })}</b> {selected.versionNote}</p>
@@ -624,14 +758,8 @@ export default function FramebackShareView({
 
           {statusLine()}
 
-          {/* AGPL-3.0: offer the source of this modified version to every user */}
-          <footer className="mt-auto pt-6 text-center text-[11px] text-muted-foreground">
-            {APP_NAME} · {t('basedOn')} <a href={UPSTREAM_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">{UPSTREAM_NAME}</a>
-            {' · '}<a href={SOURCE_CODE_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">{t('sourceCode')}</a> (AGPL-3.0)
-          </footer>
-
           {showDecisionBar && (
-            <div className="fb-decision fixed inset-x-0 bottom-0 z-50 flex flex-wrap items-center gap-3 rounded-t-2xl border bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl md:static md:rounded-xl md:p-4 md:shadow-none">
+            <div className="fb-decision fixed inset-x-0 bottom-0 z-40 flex flex-wrap items-center gap-3 rounded-t-2xl border bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl md:static md:rounded-xl md:p-4 md:shadow-none">
               <div className="flex min-w-0 flex-1 basis-full items-start gap-2.5 md:basis-auto">
                 <span className="mt-1.5 h-2.5 w-2.5 flex-none rounded-full bg-primary" aria-hidden />
                 <div><b className="block">{t('readyTitle', { n: selected.version })}</b>
@@ -646,12 +774,23 @@ export default function FramebackShareView({
         </section>
 
         {/* side panel (not for view-only guest links) */}
-        {!guest && <aside className="flex min-h-0 w-full flex-none flex-col border-t bg-card md:w-[380px] md:border-l md:border-t-0 lg:w-[400px]">
-          <div role="tablist" className="flex gap-1 border-b px-3 pt-2">
+        {!guest && <aside className="flex min-h-0 w-full flex-none flex-col border-t bg-card md:h-full md:w-[380px] md:border-l md:border-t-0 lg:w-[400px]">
+          <div
+            role="tablist"
+            className="flex flex-none gap-1 border-b px-3 pt-2"
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault()
+                const next = tab === 'comments' ? 'files' : 'comments'
+                setTab(next)
+                document.getElementById(`fb-tab-${next}`)?.focus()
+              }
+            }}
+          >
             {(['comments', 'files'] as const).map((k) => (
-              <button key={k} id={`fb-tab-${k}`} role="tab" type="button" aria-selected={tab === k} aria-controls="fb-tabpanel" onClick={() => setTab(k)}
+              <button key={k} id={`fb-tab-${k}`} role="tab" type="button" tabIndex={tab === k ? 0 : -1} aria-selected={tab === k} aria-controls="fb-tabpanel" onClick={() => setTab(k)}
                 className={`-mb-px border-b-2 px-3 py-2.5 text-sm font-semibold ${tab === k ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground'}`}>
-                {t(k)}{k === 'files' && !finalAvailable && <Lock className="ml-1.5 inline h-3 w-3 align-[-1px] text-muted-foreground" aria-label={lockReason}><title>{lockReason}</title></Lock>}{k === 'comments' && versionComments.filter((c) => !c.deleted).length > 0 && (
+                {t(k)}{k === 'files' && !finalAvailable && (<><Lock className="ml-1.5 inline h-3 w-3 align-[-1px] text-muted-foreground" aria-hidden /><span className="sr-only"> ({lockReason})</span></>)}{k === 'comments' && versionComments.filter((c) => !c.deleted).length > 0 && (
                   <span className="ml-1.5 inline-grid min-w-5 place-items-center rounded-full bg-muted px-1.5 text-[11px]">{versionComments.filter((c) => !c.deleted).length}</span>
                 )}
               </button>
@@ -661,7 +800,7 @@ export default function FramebackShareView({
           <div id="fb-tabpanel" role="tabpanel" aria-labelledby={`fb-tab-${tab}`} className="flex min-h-0 flex-1 flex-col">
           {tab === 'comments' ? (
             <>
-              <div className="flex-1 overflow-auto p-3.5">
+              <div className="flex-1 overflow-y-auto p-3.5">
                 {feedback && !isOld && (
                   <Button variant="outline" className="mb-3 w-full md:hidden" onClick={() => {
                     const el = document.getElementById('fb-composer') as HTMLTextAreaElement | null
@@ -675,25 +814,46 @@ export default function FramebackShareView({
                   <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">{t('noComments')}</div>
                 )}
                 {versionComments.map((c) => (
-                  <CommentItem key={c.id} c={c} fps={fps} highlight={highlight === c.id}
-                    editing={editing} setEditing={setEditing} onSave={saveEdit} onDelete={remove} onJump={jumpTo} t={t}
+                  <CommentItem key={c.id} c={c} fps={fps} locale={locale} highlight={highlight === c.id}
+                    editing={editing} setEditing={setEditing} savingEdit={savingEdit} onSave={saveEdit} onDelete={remove} onJump={jumpTo} t={t}
                     onTyping={typingHandlers} />
                 ))}
               </div>
               {feedback && !isOld && (
-                <div className="border-t p-3.5 pb-6">
+                <div className="flex-none border-t p-3.5 pb-6 md:pb-4">
                   {canRequestChanges && <p className="mb-2 text-xs text-muted-foreground">{t('composerHint')}</p>}
                   {/* Name: required for the first comment, remembered on this device */}
                   {!name.trim() || editingName ? (
-                    <div className="mb-2">
-                      <label htmlFor="fb-composer-name" className="text-xs font-semibold">{t('yourName')}</label>
+                    <div
+                      className="mb-2"
+                      onBlur={(e) => {
+                        setTyping(false)
+                        if (!e.currentTarget.contains(e.relatedTarget as Node) && name.trim() && emailValid) {
+                          saveName(name)
+                          saveEmail(email)
+                          setEditingName(false)
+                        }
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="fb-composer-name" className="text-xs font-semibold">{t('yourName')}</label>
+                        {name.trim() && emailValid && (
+                          <button
+                            type="button"
+                            onClick={() => { saveName(name); saveEmail(email); setEditingName(false); document.getElementById('fb-composer')?.focus() }}
+                            className="text-xs font-medium text-primary hover:underline"
+                          >
+                            {t('save')}
+                          </button>
+                        )}
+                      </div>
                       <Input
                         id="fb-composer-name"
                         className="mt-1 h-9"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        onBlur={(e) => { if (name.trim() && e.relatedTarget?.id !== 'fb-composer-email') { saveName(name); setEditingName(false) } }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { e.preventDefault(); saveName(name); setEditingName(false); document.getElementById('fb-composer')?.focus() } }}
+                        onFocus={() => setTyping(true)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { e.preventDefault(); saveName(name); if (emailValid) saveEmail(email); setEditingName(false); document.getElementById('fb-composer')?.focus() } }}
                         list="fb-known-names"
                         autoComplete="name"
                         placeholder={t('namePlaceholder')}
@@ -709,7 +869,8 @@ export default function FramebackShareView({
                         className="mt-1 h-9"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        onBlur={() => { if (emailValid) saveEmail(email) }}
+                        onFocus={() => setTyping(true)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && name.trim() && emailValid) { e.preventDefault(); saveName(name); saveEmail(email); setEditingName(false); document.getElementById('fb-composer')?.focus() } }}
                         aria-invalid={!emailValid}
                         aria-describedby="fb-composer-email-hint"
                         placeholder={t('emailPlaceholder')}
@@ -730,7 +891,7 @@ export default function FramebackShareView({
                   ) : (
                     <p className="mb-1.5 text-xs text-muted-foreground">
                       {t('commentingAs')} <b className="text-foreground">{name}</b>{email ? <span> · {t('repliesTo', { email })}</span> : null}{' '}
-                      <button type="button" className="underline hover:text-foreground" onClick={() => setEditingName(true)}>{t('change')}</button>
+                      <button type="button" className="underline hover:text-foreground" onClick={() => { setEditingName(true); setTimeout(() => document.getElementById('fb-composer-name')?.focus(), 0) }}>{t('change')}</button>
                     </p>
                   )}
                   <datalist id="fb-known-names">{knownNames.map((n) => <option key={n} value={n} />)}</datalist>
@@ -759,7 +920,7 @@ export default function FramebackShareView({
             <div className="flex-1 overflow-auto p-3.5">
               {isOld && <p className="mb-2.5 flex items-center gap-2 rounded-lg bg-muted p-2.5 text-xs text-muted-foreground"><Layers className="h-4 w-4" />{t('filesOfOld', { n: selected.version })}</p>}
               <FileRow icon={<Film className="h-4 w-4" />} title={t('finalVideo')} sub={finalAvailable ? selected.originalFileName : lockReason}
-                locked={!finalAvailable} onDownload={() => tokenDownload(`/api/videos/${selected.id}/download-token`)} t={t} />
+                locked={!finalAvailable} loading={downloadingKey === 'final'} onDownload={() => tokenDownload('final', `/api/videos/${selected.id}/download-token`)} t={t} />
               {urlsReady && urls?.stream && project.allowAssetDownload && !project.isGuest && (
                 <FileRow icon={<Film className="h-4 w-4" />} title={selected.approved ? t('previewClean') : t('previewWatermark')} sub={t('previewSub')}
                   onDownload={() => download(`${urls.stream}${urls.stream.includes('?') ? '&' : '?'}download=true`)} t={t} />
@@ -771,7 +932,7 @@ export default function FramebackShareView({
                   </button>
                   {showThumbs && images.map((a) => (
                     <FileRow key={a.id} icon={<ImageIcon className="h-4 w-4" />} title={a.fileName} sub={finalAvailable ? '' : lockReason} locked={!finalAvailable}
-                      onDownload={() => tokenDownload(`/api/videos/${selected.id}/assets/${a.id}/download-token`)} t={t} />
+                      loading={downloadingKey === a.id} onDownload={() => tokenDownload(a.id, `/api/videos/${selected.id}/assets/${a.id}/download-token`)} t={t} />
                   ))}
                 </>
               )}
@@ -782,14 +943,14 @@ export default function FramebackShareView({
                   </button>
                   {showExtra && others.map((a) => (
                     <FileRow key={a.id} icon={<FileText className="h-4 w-4" />} title={a.fileName} sub={finalAvailable ? '' : lockReason} locked={!finalAvailable}
-                      onDownload={() => tokenDownload(`/api/videos/${selected.id}/assets/${a.id}/download-token`)} t={t} />
+                      loading={downloadingKey === a.id} onDownload={() => tokenDownload(a.id, `/api/videos/${selected.id}/assets/${a.id}/download-token`)} t={t} />
                   ))}
                 </>
               )}
               {finalAvailable && assets.length > 0 && (
                 <>
-                  <Button variant="outline" className="mt-3 w-full" onClick={() => tokenDownload(`/api/videos/${selected.id}/assets/download-zip-token`, { assetIds: assets.map((a) => a.id).slice(0, 50), includeVideo: true })}>
-                    <Download className="mr-1.5 h-4 w-4" />{t('downloadAll')}
+                  <Button variant="outline" className="mt-3 w-full" disabled={!!downloadingKey} onClick={() => tokenDownload('zip', `/api/videos/${selected.id}/assets/download-zip-token`, { assetIds: assets.map((a) => a.id).slice(0, 50), includeVideo: true })}>
+                    {downloadingKey === 'zip' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Download className="mr-1.5 h-4 w-4" />}{t('downloadAll')}
                   </Button>
                   {assets.length > 50 && <p className="mt-1.5 text-xs text-muted-foreground">{t('zipLimit')}</p>}
                 </>
@@ -799,6 +960,12 @@ export default function FramebackShareView({
           </div>
         </aside>}
       </div>
+
+      {/* AGPL-3.0: offer the source of this modified version at the bottom of the page */}
+      <footer className="flex-none border-t bg-card/60 px-4 py-2 text-center text-[11px] text-muted-foreground">
+        {APP_NAME} · {t('basedOn')} <a href={UPSTREAM_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">{UPSTREAM_NAME}</a>
+        {' · '}<a href={SOURCE_CODE_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">{t('sourceCode')}</a> (AGPL-3.0)
+      </footer>
 
       {/* dialogs */}
       <Dialog open={welcome} onOpenChange={(o) => { if (!o) closeWelcome() }}>
@@ -828,7 +995,7 @@ export default function FramebackShareView({
           </DialogHeader>
           <div className="flex items-center gap-3 rounded-xl bg-muted p-3">
             <span className="aspect-video w-24 flex-none overflow-hidden rounded bg-background">{urlsReady && urls?.poster && <img src={urls.poster} alt="" className="h-full w-full object-cover" />}</span>
-            <div><b>{displayName(target?.name ?? selected.name)}</b><div className="text-sm text-muted-foreground">{t('version', { n: target?.version ?? selected.version })} · {fmtDate(target?.createdAt ?? selected.createdAt)}</div></div>
+            <div><b>{displayName(target?.name ?? selected.name)}</b><div className="text-sm text-muted-foreground">{t('version', { n: target?.version ?? selected.version })} · {fmtDate(target?.createdAt ?? selected.createdAt, locale)}</div></div>
           </div>
           <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
             <li>{t('approveBullet1')}</li><li>{t('approveBullet2')}</li><li>{t('approveBullet3')}</li>
@@ -841,7 +1008,7 @@ export default function FramebackShareView({
           <DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-between">
             <Button variant="ghost" onClick={() => setDialog(null)}>{t('cancel')}</Button>
             <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            {canRequestChanges && <Button variant="outline" onClick={() => openDialog('changes')}>{t('requestChanges')}</Button>}
+            {canRequestChanges && <Button variant="outline" onClick={() => openDialog('changes')}>{t('ratherRequestChanges')}</Button>}
             <Button className="bg-success text-success-foreground hover:bg-success/90" onClick={approve} disabled={deciding}><Check className="mr-1.5 h-4 w-4" />{t('approveConfirm', { n: target?.version ?? selected.version })}</Button>
             </div>
           </DialogFooter>
@@ -852,13 +1019,13 @@ export default function FramebackShareView({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('changesDialogTitle')}</DialogTitle>
-            <DialogDescription>{t('changesDialogIntro', { n: clientCommentIds.length, name: target?.name ?? selected.name, version: target?.version ?? selected.version })}</DialogDescription>
+            <DialogDescription>{t('changesDialogIntro', { n: clientCommentIds.length, name: displayName(target?.name ?? selected.name), version: target?.version ?? selected.version })}</DialogDescription>
           </DialogHeader>
           <label htmlFor="fb-changes" className="text-sm font-semibold">{t('summaryLabel')}</label>
           <Textarea id="fb-changes" value={changesNote} onChange={(e) => setChangesNote(e.target.value)} maxLength={2000} placeholder={t('summaryPlaceholder')} />
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDialog(null)}>{t('cancel')}</Button>
-            <Button onClick={requestChanges} disabled={deciding}><Send className="mr-1.5 h-4 w-4" />{t('sendToStudio')}</Button>
+            <Button onClick={requestChanges} disabled={deciding || (clientCommentIds.length === 0 && !changesNote.trim())}><Send className="mr-1.5 h-4 w-4" />{t('sendToStudio')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -874,7 +1041,7 @@ export default function FramebackShareView({
       </Dialog>
 
       {toast && (
-        <div role="status" className="fixed bottom-28 left-1/2 z-[60] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-3 rounded-xl bg-foreground px-4 py-2.5 text-sm font-medium text-background shadow-2xl md:bottom-6">
+        <div role="status" className={`fixed left-1/2 z-[60] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-3 rounded-xl bg-foreground px-4 py-2.5 text-sm font-medium text-background shadow-2xl md:bottom-6 ${showDecisionBar ? 'bottom-32' : 'bottom-4'}`}>
           {toast.text}
           {toast.undo && <button type="button" className="font-bold underline" onClick={async () => {
             const u = toast.undo!
@@ -887,26 +1054,26 @@ export default function FramebackShareView({
   )
 }
 
-function FileRow({ icon, title, sub, locked, onDownload, t }: {
-  icon: React.ReactNode; title?: string | null; sub?: string | null; locked?: boolean; onDownload: () => void; t: (k: string) => string
+function FileRow({ icon, title, sub, locked, loading, onDownload, t }: {
+  icon: React.ReactNode; title?: string | null; sub?: string | null; locked?: boolean; loading?: boolean; onDownload: () => void; t: (k: string) => string
 }) {
   return (
     <div className={`mb-2 flex items-center gap-3 rounded-xl border p-2.5 ${locked ? 'opacity-75' : ''}`}>
       <span className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-muted text-muted-foreground">{locked ? <Lock className="h-4 w-4" /> : icon}</span>
       <span className="min-w-0 flex-1"><b className="block truncate text-sm">{title}</b>{sub && <span className="block truncate text-xs text-muted-foreground">{sub}</span>}</span>
       {!locked && (
-        <Button size="sm" variant="outline" onClick={onDownload} aria-label={`${title} – ${t('download')}`}>
-          <Download className="h-3.5 w-3.5 sm:mr-1.5" /><span className="hidden sm:inline">{t('download')}</span>
+        <Button size="sm" variant="outline" disabled={loading} onClick={onDownload} aria-label={`${title} – ${t('download')}`}>
+          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin sm:mr-1.5" /> : <Download className="h-3.5 w-3.5 sm:mr-1.5" />}<span className="hidden sm:inline">{t('download')}</span>
         </Button>
       )}
     </div>
   )
 }
 
-function CommentItem({ c, fps, highlight, editing, setEditing, onSave, onDelete, onJump, t, onTyping }: {
-  c: ShareComment & { seconds: number }; fps: number; highlight: boolean
+function CommentItem({ c, fps, locale, highlight, editing, setEditing, savingEdit, onSave, onDelete, onJump, t, onTyping }: {
+  c: ShareComment & { seconds: number; isMine?: boolean }; fps: number; locale: string; highlight: boolean
   editing: { id: string; text: string } | null; setEditing: (e: { id: string; text: string } | null) => void
-  onSave: () => void; onDelete: (id: string) => void; onJump: (c: { id: string; seconds: number }) => void
+  savingEdit: boolean; onSave: () => void; onDelete: (id: string) => void; onJump: (c: { id: string; seconds: number }) => void
   t: (k: string, v?: Record<string, string | number>) => string
   onTyping?: [() => void, () => void]
 }) {
@@ -916,33 +1083,34 @@ function CommentItem({ c, fps, highlight, editing, setEditing, onSave, onDelete,
       {c.deleted ? (
         <p className="text-sm italic text-muted-foreground">{t('deletedPlaceholder')}</p>
       ) : (
-        <Bubble c={c} editing={editing} setEditing={setEditing} onSave={onSave} onDelete={onDelete} onJump={onJump} t={t} onTyping={onTyping} />
+        <Bubble c={c} locale={locale} editing={editing} setEditing={setEditing} savingEdit={savingEdit} onSave={onSave} onDelete={onDelete} onJump={onJump} t={t} onTyping={onTyping} />
       )}
       {replies.filter((r) => !r.deleted).map((r) => (
         <div key={r.id} className="ml-7 mt-2">
-          <Bubble c={r} editing={editing} setEditing={setEditing} onSave={onSave} onDelete={onDelete} onJump={onJump} t={t} onTyping={onTyping} hideTime />
+          <Bubble c={r} locale={locale} editing={editing} setEditing={setEditing} savingEdit={savingEdit} onSave={onSave} onDelete={onDelete} onJump={onJump} t={t} onTyping={onTyping} hideTime />
         </div>
       ))}
     </div>
   )
 }
 
-function Bubble({ c, editing, setEditing, onSave, onDelete, onJump, t, hideTime, onTyping }: {
-  c: ShareComment & { seconds: number }
+function Bubble({ c, locale, editing, setEditing, savingEdit, onSave, onDelete, onJump, t, hideTime, onTyping }: {
+  c: ShareComment & { seconds: number; isMine?: boolean }; locale: string
   editing: { id: string; text: string } | null; setEditing: (e: { id: string; text: string } | null) => void
-  onSave: () => void; onDelete: (id: string) => void; onJump: (c: { id: string; seconds: number }) => void
+  savingEdit: boolean; onSave: () => void; onDelete: (id: string) => void; onJump: (c: { id: string; seconds: number }) => void
   t: (k: string, v?: Record<string, string | number>) => string; hideTime?: boolean
   onTyping?: [() => void, () => void]
 }) {
   const isEditing = editing?.id === c.id
+  const mine = c.isMine ?? c.canEdit
   return (
     <div className="flex gap-2.5">
-      <span className={`flex h-8 w-8 flex-none items-center justify-center rounded-full text-xs font-bold text-white ${c.isInternal ? 'bg-primary' : c.canEdit ? 'bg-emerald-600' : 'bg-violet-600'}`}>{initials(c.authorName)}</span>
+      <span className={`flex h-8 w-8 flex-none items-center justify-center rounded-full text-xs font-bold text-white ${c.isInternal ? 'bg-primary' : mine ? 'bg-emerald-600' : 'bg-violet-600'}`}>{initials(c.authorName)}</span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-          <b>{c.authorName || (c.isInternal ? t('studio') : t('client'))}{c.canEdit && !c.isInternal ? ` (${t('you')})` : ''}</b>
+          <b>{c.authorName || (c.isInternal ? t('studio') : t('client'))}{mine && !c.isInternal ? ` (${t('you')})` : ''}</b>
           {c.isInternal && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground">{t('studio')}</span>}
-          <span className="text-xs text-muted-foreground">{new Date(c.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}{c.editedAt ? ` · ${t('edited')}` : ''}</span>
+          <span className="text-xs text-muted-foreground">{new Date(c.createdAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}{c.editedAt ? ` · ${t('edited')}` : ''}</span>
         </div>
         {!hideTime && c.seconds > 0 && (
           <button type="button" onClick={() => onJump(c)} className="mt-1 inline-flex items-center gap-1 rounded-md bg-primary-visible px-2 py-0.5 text-xs font-semibold tabular-nums text-primary">
@@ -951,8 +1119,23 @@ function Bubble({ c, editing, setEditing, onSave, onDelete, onJump, t, hideTime,
         )}
         {isEditing ? (
           <>
-            <Textarea className="mt-1.5" onFocus={onTyping?.[0]} onBlur={onTyping?.[1]} value={editing!.text} onChange={(e) => setEditing({ id: c.id, text: e.target.value })} aria-label={t('editComment')} autoFocus />
-            <div className="mt-1.5 flex gap-2"><Button size="sm" onClick={onSave}>{t('save')}</Button><Button size="sm" variant="ghost" onClick={() => setEditing(null)}>{t('cancel')}</Button></div>
+            <Textarea
+              className="mt-1.5"
+              onFocus={onTyping?.[0]}
+              onBlur={onTyping?.[1]}
+              value={editing!.text}
+              onChange={(e) => setEditing({ id: c.id, text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') { e.preventDefault(); setEditing(null) }
+                else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave() }
+              }}
+              aria-label={t('editComment')}
+              autoFocus
+            />
+            <div className="mt-1.5 flex gap-2">
+              <Button size="sm" onClick={onSave} disabled={savingEdit || !editing!.text.trim()}>{t('save')}</Button>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(null)} disabled={savingEdit}>{t('cancel')}</Button>
+            </div>
           </>
         ) : (
           <div className="mt-1 whitespace-pre-wrap break-words text-sm [&_a]:text-primary [&_a]:underline" dangerouslySetInnerHTML={{ __html: safeHtml(c.content) }} />

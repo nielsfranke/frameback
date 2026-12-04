@@ -4,26 +4,29 @@ const withNextIntl = createNextIntlPlugin('./src/i18n/request.ts')
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
-  // Increase body size limit for TUS chunked uploads
-  // TUS uploads can send chunks larger than 10MB (default Next.js limit)
-  // Set to 100MB to handle large video chunks safely
+  // Keep Server Actions body limit conservative; TUS uploads use the Pages API route.
   experimental: {
     serverActions: {
-      bodySizeLimit: '100mb'
+      bodySizeLimit: '10mb'
     }
   },
 
   // Security headers are set in src/proxy.ts (nonce-based CSP)
   // Static asset headers below cover paths that bypass proxy
   async headers() {
+    const staticSecurityHeaders = [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Referrer-Policy', value: 'same-origin' },
+    ]
     return [
       {
-        source: '/:path(brand|favicon|manifest\\.json|robots\\.txt|sw\\.js)/:rest*',
-        headers: [
-          { key: 'X-Content-Type-Options', value: 'nosniff' },
-          { key: 'X-Frame-Options', value: 'DENY' },
-          { key: 'Referrer-Policy', value: 'same-origin' },
-        ],
+        source: '/:file(favicon\\.ico|icon\\.svg|manifest\\.json|robots\\.txt|sw\\.js)',
+        headers: staticSecurityHeaders,
+      },
+      {
+        source: '/:dir(brand|icons)/:path*',
+        headers: staticSecurityHeaders,
       },
     ]
   }

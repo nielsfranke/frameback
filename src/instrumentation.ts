@@ -1,22 +1,21 @@
-import { ensureDefaultAdmin } from './lib/seed'
-import { initializeSecuritySettings } from './lib/settings'
-import { logError, logMessage } from './lib/logging'
-
-// Ensure the instrumentation hook only builds/runs in the Node.js runtime.
-export const runtime = 'nodejs'
-
 /**
  * Next.js Instrumentation Hook
  *
  * This file runs automatically when the Next.js server starts.
- * Used for server-side initialization tasks like seeding the database.
+ * Node.js-only modules are dynamically imported inside the NEXT_RUNTIME check
+ * so Edge runtime compilation never pulls in Prisma or Node built-ins.
  *
- * @see https://nextjs.org/docs/app/building-your-application/optimizing/instrumentation
+ * @see https://nextjs.org/docs/app/api-reference/file-conventions/instrumentation
  */
 
 export async function register() {
-  // Only run on Node.js runtime (not Edge runtime)
   if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const [{ ensureDefaultAdmin }, { initializeSecuritySettings }, { logError, logMessage }] = await Promise.all([
+      import('./lib/seed'),
+      import('./lib/settings'),
+      import('./lib/logging'),
+    ])
+
     logMessage('[INIT] Running server initialization...')
 
     try {

@@ -25,9 +25,9 @@ export default function SortByClient() {
 
   const plan = useMemo(() => {
     const loose = projects.filter((p) => !p.archived && !p.folder && p.client)
-    const by = new Map<string, { client: string; projectIds: string[]; titles: string[] }>()
+    const by = new Map<string, { clientId: string; client: string; projectIds: string[]; titles: string[] }>()
     for (const p of loose) {
-      const cur = by.get(p.client!.id) ?? { client: p.client!.name, projectIds: [], titles: [] }
+      const cur = by.get(p.client!.id) ?? { clientId: p.client!.id, client: p.client!.name, projectIds: [], titles: [] }
       cur.projectIds.push(p.id); cur.titles.push(p.title)
       by.set(p.client!.id, cur)
     }
@@ -74,7 +74,7 @@ export default function SortByClient() {
           </DialogHeader>
           <div className="max-h-[50vh] space-y-2 overflow-y-auto">
             {plan.map((g) => (
-              <div key={g.client} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
+              <div key={g.clientId} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
                 <div className="flex items-center gap-1.5 text-sm"><Folder className="h-3.5 w-3.5" /><b>{g.client}</b> <span className="text-muted-foreground">· {g.folderId ? t('existing') : t('new')} · {t('projectsN', { n: g.projectIds.length })}</span></div>
                 <div className="ml-5 text-xs text-muted-foreground">{g.titles.join(', ')}</div>
               </div>

@@ -38,17 +38,17 @@ function renderErrorPage(heading: string, message: string, retryHref: string, re
 </div></div></body></html>`
 }
 
-function renderSuccessPage(token: string, nonce: string): string {
+function renderSuccessPage(token: string, nonce: string, title: string, message: string): string {
   // Token is base64url-encoded JWT — safe to embed inside a JSON.stringify wrapper.
   return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Signing in…</title>
+<html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html,body{height:100%;margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:#0a0a0a;color:#f5f5f5;}
   .wrap{display:flex;align-items:center;justify-content:center;height:100%;}
   p{font-size:14px;color:#a3a3a3;}
 </style></head>
-<body><div class="wrap"><p>Signing you in…</p></div>
+<body><div class="wrap"><p>${escapeHtml(message)}</p></div>
 <script nonce="${nonce}">
 (function(){
   try {
@@ -60,10 +60,11 @@ function renderSuccessPage(token: string, nonce: string): string {
 }
 
 export async function GET(request: NextRequest) {
+  let portalMessages: Record<string, string> = {}
   try {
     const locale = await getConfiguredLocale()
     const messages = await loadLocaleMessages(locale)
-    const portalMessages = messages?.portal || {}
+    portalMessages = messages?.portal || {}
 
     const ipAddress = getClientIpAddress(request)
 
@@ -150,25 +151,33 @@ export async function GET(request: NextRequest) {
     })
 
     const nonce = crypto.randomBytes(16).toString('base64')
-    return new NextResponse(renderSuccessPage(session.token, nonce), {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer',
-        'X-Frame-Options': 'DENY',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`,
-      },
-    })
+    return new NextResponse(
+      renderSuccessPage(
+        session.token,
+        nonce,
+        portalMessages.signingInTitle || 'Signing in…',
+        portalMessages.signingInBody || 'Signing you in…'
+      ),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Frame-Options': 'DENY',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`,
+        },
+      }
+    )
   } catch (error) {
     logError('[PORTAL] verify error:', error)
     return new NextResponse(
       renderErrorPage(
-        'Sign-in failed',
-        'Something went wrong while signing you in. Please request a new link.',
+        portalMessages.signInFailedTitle || 'Sign-in failed',
+        portalMessages.signInFailedBody || 'Something went wrong while signing you in. Please request a new link.',
         '/portal',
-        'Back to sign-in'
+        portalMessages.backToPortal || 'Back to sign-in'
       ),
       { status: 500, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
     )

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { NextIntlClientProvider } from 'next-intl'
 
 interface ShareLocaleProviderProps {
@@ -15,14 +15,19 @@ interface ShareLocaleProviderProps {
 export default function ShareLocaleProvider({ children }: ShareLocaleProviderProps) {
   const [locale, setLocale] = useState<string | null>(null)
   const [messages, setMessages] = useState<Record<string, any> | null>(null)
+  const reqIdRef = useRef(0)
 
   const loadMessages = useCallback(async (lang: string) => {
+    const reqId = ++reqIdRef.current
     try {
-      const response = await fetch(`/api/settings/language/messages?locale=${lang}`)
-      if (response.ok) {
+      const response = await fetch(`/api/settings/language/messages?locale=${encodeURIComponent(lang)}`)
+      if (response.ok && reqId === reqIdRef.current) {
         const data = await response.json()
-        setMessages(data.messages)
-        setLocale(lang)
+        if (reqId === reqIdRef.current) {
+          setMessages(data.messages)
+          setLocale(lang)
+          document.documentElement.lang = lang
+        }
       }
     } catch {
       // Keep current messages on error

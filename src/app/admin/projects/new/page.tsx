@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { useFeatures } from '@/components/FeaturesProvider'
 import { useStudioData } from '@/components/studio/StudioData'
+import { flatTree } from '@/components/studio/FolderDialogs'
 import { useToast } from '@/components/studio/Toast'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -35,13 +36,10 @@ export default function NewProjectPage() {
   // null = not known yet: the form then sends nothing and the server applies the default
   const [reviewFlow, setReviewFlow] = useState<boolean | null>(null)
   const reviewFlowTouched = useRef(false)
-  useEffect(() => {
-    apiFetch('/api/settings').then((r) => (r.ok ? r.json() : null)).then((s) => {
-      if (s && !reviewFlowTouched.current) setReviewFlow(!!s.defaultReviewFlow)
-    }).catch(() => {})
-  }, [])
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const tc = useTranslations('common')
   const [loading, setLoading] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
   const [isShareOnly, setIsShareOnly] = useState(false)
   const [passwordProtected, setPasswordProtected] = useState(true)
   const [sharePassword, setSharePassword] = useState('')
@@ -88,47 +86,46 @@ export default function NewProjectPage() {
     }
   }, [studioV2])
 
-  // Generate password on mount
+  // Generate password on mount and load settings once (reviewFlow default + smtpConfigured)
   useEffect(() => {
     setSharePassword(generateSecurePassword())
-    checkSmtpConfiguration()
-  }, [])
-
-  // Check if SMTP is configured (reuse centralized logic from settings API)
-  async function checkSmtpConfiguration() {
-    try {
-      const res = await apiFetch('/api/settings')
-      if (res.ok) {
-        const data = await res.json()
-        // Settings API now includes smtpConfigured field using isSmtpConfigured() helper
+    let cancelled = false
+    apiFetch('/api/settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || cancelled) return
         setSmtpConfigured(data.smtpConfigured !== false)
-      }
-    } catch (err) {
-      logError('Failed to check SMTP configuration:', err)
+        if (!reviewFlowTouched.current) setReviewFlow(!!data.defaultReviewFlow)
+      })
+      .catch((err) => {
+        logError('Failed to load settings:', err)
+      })
+    return () => {
+      cancelled = true
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     }
-  }
-
-  // Smart recommendation: if email provided, recommend OTP
-  useEffect(() => {
-    if (recipientEmail && smtpConfigured && authMode === 'PASSWORD') {
-      // Don't auto-switch, just show recommendation
-    }
-  }, [recipientEmail, smtpConfigured, authMode])
+  }, [])
 
   function handleGeneratePassword() {
     setSharePassword(generateSecurePassword())
     setCopied(false)
   }
 
-  function handleCopyPassword() {
-    navigator.clipboard.writeText(sharePassword)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  async function handleCopyPassword() {
+    try {
+      await navigator.clipboard.writeText(sharePassword)
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast(ts('actionFailed'))
+    }
   }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setLoading(true)
+    setSubmitError(null)
 
     const formData = new FormData(e.currentTarget)
     const isShareOnlyValue = formData.get('isShareOnly') === 'on'
@@ -154,8 +151,9 @@ export default function NewProjectPage() {
         try { await apiPost('/api/folders/move', { projectIds: [project.id], folderId }) } catch { toast(ts('folderMoveFailed')) }
       }
       router.push(`/admin/projects/${project.id}`)
-    } catch (error) {
-      alert(t('failedToCreateProject'))
+    } catch {
+      setSubmitError(t('failedToCreateProject'))
+      toast(t('failedToCreateProject'))
     } finally {
       setLoading(false)
     }
@@ -221,7 +219,9 @@ export default function NewProjectPage() {
                     className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   >
                     <option value="">{ts('noFolder')}</option>
-                    {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    {flatTree(folders).map(({ f, depth }) => (
+                      <option key={f.id} value={f.id}>{'\u00A0\u00A0'.repeat(depth)}{f.name}</option>
+                    ))}
                   </select>
                   {suggestedFolder && folderId === suggestedFolder.id && (
                     <p className="text-xs text-muted-foreground">{ts('folderSuggested', { client: companyName })}</p>
@@ -385,6 +385,8 @@ export default function NewProjectPage() {
                             <button
                               type="button"
                               onClick={() => setShowPassword(!showPassword)}
+                              aria-pressed={showPassword}
+                              aria-label={t('sharePassword')}
                               className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                             >
                               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -396,6 +398,7 @@ export default function NewProjectPage() {
                             size="icon"
                             onClick={handleGeneratePassword}
                             title={t('generatePassword')}
+                            aria-label={t('generatePassword')}
                           >
                             <RefreshCw className="w-4 h-4" />
                           </Button>
@@ -405,6 +408,7 @@ export default function NewProjectPage() {
                             size="icon"
                             onClick={handleCopyPassword}
                             title={t('copyPassword')}
+                            aria-label={t('copyPassword')}
                           >
                             {copied ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4" />}
                           </Button>
@@ -457,8 +461,20 @@ export default function NewProjectPage() {
                 </p>
               </div>
 
+              {submitError && (
+                <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  {submitError}
+                </div>
+              )}
+
               <div className="flex gap-3 pt-4">
-                <Button type="submit" variant="default" size="lg" disabled={loading}>
+                <Button
+                  type="submit"
+                  variant="default"
+                  size="lg"
+                  disabled={loading}
+                  aria-label={loading ? tc('creating') : t('createProject')}
+                >
                   <Plus className="w-4 h-4 sm:mr-2" />
                   <span className="hidden sm:inline">{loading ? tc('creating') : t('createProject')}</span>
                 </Button>
@@ -468,6 +484,7 @@ export default function NewProjectPage() {
                   size="lg"
                   onClick={() => router.push('/admin/projects')}
                   disabled={loading}
+                  aria-label={tc('cancel')}
                 >
                   <X className="w-4 h-4 sm:mr-2" />
                   <span className="hidden sm:inline">{tc('cancel')}</span>

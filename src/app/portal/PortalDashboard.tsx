@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFormatter, useNow, useTranslations } from 'next-intl'
 import { ArrowRight, FolderOpen, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -30,20 +30,28 @@ export default function PortalDashboard({ token, onUnauthorized }: Props) {
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 })
   const [projects, setProjects] = useState<PortalProject[] | null>(null)
-  const [error, setError] = useState('')
+  const [hasError, setHasError] = useState(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const fetchProjects = useCallback(async () => {
-    setError('')
+    setHasError(false)
     try {
       const res = await fetch('/api/portal/projects', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+      if (!mountedRef.current) return
       if (res.status === 401) { onUnauthorized(); return }
-      if (!res.ok) { setError(t('failedToLoad')); return }
+      if (!res.ok) { setHasError(true); return }
       const data = await res.json()
+      if (!mountedRef.current) return
       setProjects(data.projects || [])
     } catch {
-      setError(t('failedToLoad'))
+      if (mountedRef.current) setHasError(true)
     }
-  }, [token, onUnauthorized, t])
+  }, [token, onUnauthorized])
 
   useEffect(() => { void fetchProjects() }, [fetchProjects])
 
@@ -51,7 +59,7 @@ export default function PortalDashboard({ token, onUnauthorized }: Props) {
   const others = projects?.filter((p) => p.waiting === 0) ?? []
 
   const row = (p: PortalProject) => {
-    const allApproved = p.videos > 0 && p.approved === p.videos
+    const allApproved = (p.videos > 0 && p.approved === p.videos) || (p.videos === 0 && p.status === 'APPROVED')
     const label = p.waiting > 0 ? t('pleaseReview', { n: p.waiting }) : allApproved ? t('statusApproved') : t('inProgress')
     const tone = p.waiting > 0 ? 'bg-primary/10 text-primary' : allApproved ? 'bg-success/15 text-success' : 'bg-muted text-muted-foreground'
     const seg = (n: number, cls: string) => (n ? <i className={`block ${cls}`} style={{ width: `${(n / p.videos) * 100}%` }} /> : null)
@@ -85,16 +93,16 @@ export default function PortalDashboard({ token, onUnauthorized }: Props) {
       <h1 className="text-2xl font-bold tracking-tight">{t('dashboardTitle')}</h1>
       <p className="mb-6 mt-1 text-sm text-muted-foreground">{t('dashboardHint')}</p>
 
-      {error && (
-        <div className="rounded-xl border border-destructive/40 bg-card p-5">
-          <p className="text-sm text-destructive">{error}</p>
-          <Button variant="outline" size="sm" className="mt-3" onClick={fetchProjects}>{tc('errorTryAgain')}</Button>
+      {hasError && (
+        <div role="alert" className="rounded-xl border border-destructive/40 bg-card p-5">
+          <p className="text-sm text-destructive">{t('failedToLoad')}</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={fetchProjects}>{tc('retry')}</Button>
         </div>
       )}
 
-      {!projects && !error && <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>}
+      {!projects && !hasError && <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>}
 
-      {projects && projects.length === 0 && !error && (
+      {projects && projects.length === 0 && !hasError && (
         <div className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
           <FolderOpen className="mx-auto h-9 w-9 text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{t('empty')}</p>
@@ -108,7 +116,7 @@ export default function PortalDashboard({ token, onUnauthorized }: Props) {
         </section>
       )}
       {others.length > 0 && (
-        <section aria-labelledby="portal-all">
+        <section aria-labelledby={waiting.length > 0 ? 'portal-all' : undefined} aria-label={waiting.length === 0 ? t('dashboardTitle') : undefined}>
           {waiting.length > 0 && <h2 id="portal-all" className="mb-2 text-sm font-semibold text-muted-foreground">{t('otherProjects')}</h2>}
           <ul className="overflow-hidden rounded-xl border border-border bg-card shadow-elevation-sm">{others.map(row)}</ul>
         </section>

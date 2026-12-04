@@ -14,7 +14,7 @@ ARG BUILDPLATFORM
 # Install system dependencies + patch known CVEs
 RUN apk update && apk upgrade --no-cache && \
     apk add --no-cache \
-        openssl openssl-dev \
+        openssl \
         ffmpeg ffmpeg-libs fontconfig ttf-dejavu \
         libraw-tools \
         bash curl ca-certificates shadow su-exec \
@@ -93,8 +93,10 @@ ARG TARGETPLATFORM
 ARG TARGETARCH
 RUN echo "Building for: $TARGETPLATFORM ($TARGETARCH)" && uname -a
 
-# App user (UID 911, remappable via PUID/PGID)
-RUN addgroup -g 911 app && adduser -D -u 911 -G app -h /app app
+# App user (UID/GID 1000 matching default PUID/PGID, remappable at runtime)
+RUN deluser --remove-home node 2>/dev/null || true \
+    && delgroup node 2>/dev/null || true \
+    && addgroup -g 1000 app && adduser -D -u 1000 -G app -h /app app
 
 # Copy production files
 COPY --from=deps --link /tmp/prod_node_modules ./node_modules
@@ -116,7 +118,7 @@ RUN chmod a+r /usr/share/ffmpeg/previewlut.cube && \
 ENV PUID=1000 PGID=1000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD node -e "require('http').get('http://localhost:4321/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})" || exit 1
+    CMD node -e "const p=process.env.PORT||'4321';require('http').get('http://127.0.0.1:'+p+'/api/health',(r)=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))" || exit 1
 
 EXPOSE 4321
 ENV PORT=4321 HOSTNAME="0.0.0.0"

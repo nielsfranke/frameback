@@ -74,6 +74,23 @@ export function countInTree(projects: StudioProject[], folders: StudioFolder[], 
   return projects.filter((p) => !p.archived && p.folder && ids.has(p.folder.id)).length
 }
 
+/** Precompute subtree project counts for every folder in O(P * depth). */
+export function countInTreeMap(projects: StudioProject[], folders: StudioFolder[]): Map<string, number> {
+  const parentOf = new Map<string, string | null>(folders.map((f) => [f.id, f.parentId ?? null]))
+  const counts = new Map<string, number>()
+  for (const p of projects) {
+    if (p.archived || !p.folder) continue
+    let cur: string | null | undefined = p.folder.id
+    const seen = new Set<string>()
+    while (cur && !seen.has(cur)) {
+      seen.add(cur)
+      counts.set(cur, (counts.get(cur) ?? 0) + 1)
+      cur = parentOf.get(cur)
+    }
+  }
+  return counts
+}
+
 export const MAX_FOLDER_DEPTH = 4
 const height = (folders: StudioFolder[], id: string): number => 1 + Math.max(0, ...childFolders(folders, id).map((c) => height(folders, c.id)))
 /** Can folder `id` (null = a new one) go into `parentId` without a cycle or exceeding the depth? */

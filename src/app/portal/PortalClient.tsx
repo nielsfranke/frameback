@@ -66,6 +66,7 @@ export default function PortalClient() {
     } finally {
       savePortalSession(null)
       setToken(null)
+      setExpiredNotice(false)
       setView('login')
       setLoggingOut(false)
     }
@@ -83,41 +84,57 @@ export default function PortalClient() {
     setView('check-email')
   }, [])
 
-  // Inactivity TTL: derive from JWT exp (= server-side client session TTL).
-  // Recomputed via effect when token changes so Date.now() doesn't run during render.
+  // Session expiration & inactivity TTL derived from JWT exp.
   const [inactivityMs, setInactivityMs] = useState<number | undefined>(undefined)
+  const [expiresAtMs, setExpiresAtMs] = useState<number | undefined>(undefined)
   useEffect(() => {
-    if (!token) { setInactivityMs(undefined); return }
+    if (!token) {
+      setInactivityMs(undefined)
+      setExpiresAtMs(undefined)
+      return
+    }
     const exp = getPortalSessionExpSeconds(token)
-    if (!exp) { setInactivityMs(undefined); return }
-    const remainingMs = exp * 1000 - Date.now()
+    if (!exp) {
+      setInactivityMs(undefined)
+      setExpiresAtMs(undefined)
+      return
+    }
+    const expMs = exp * 1000
+    const remainingMs = expMs - Date.now()
+    setExpiresAtMs(expMs)
     setInactivityMs(remainingMs > 0 ? remainingMs : undefined)
   }, [token])
 
   return (
-    <div className="flex-1 min-h-0 bg-background">
-      <div className="fixed top-3 right-3 z-20 flex items-center gap-2">
-        <LanguageToggle />
-        <ThemeToggle />
-        {view === 'dashboard' && token && (
-          <button
-            onClick={handleLogout}
-            disabled={loggingOut}
-            className="p-2 rounded-lg border border-border bg-background hover:bg-accent transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
-            aria-label={t('logout')}
-            title={t('logout')}
-          >
-            <LogOut className="h-5 w-5 text-foreground" />
-            <span className="text-xs font-medium text-foreground">{t('logout')}</span>
-          </button>
-        )}
-      </div>
+    <div className="flex-1 min-h-dvh flex flex-col bg-background">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border/60 bg-background/90 px-4 py-2.5 backdrop-blur">
+        <div className="flex items-center min-w-0">
+          {view === 'dashboard' && <BrandLogo height={32} />}
+        </div>
+        <div className="flex items-center gap-2">
+          <LanguageToggle />
+          <ThemeToggle />
+          {view === 'dashboard' && token && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              className="p-2 rounded-lg border border-border bg-background hover:bg-accent transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+              aria-label={t('logout')}
+              title={t('logout')}
+            >
+              <LogOut className="h-5 w-5 text-foreground" />
+              <span className="text-xs font-medium text-foreground">{t('logout')}</span>
+            </button>
+          )}
+        </div>
+      </header>
 
-      <div className={view === 'dashboard' ? 'min-h-dvh flex flex-col items-center gap-8 px-4 pb-16 pt-20' : 'min-h-dvh flex flex-col items-center justify-center p-4 gap-6'}>
-        <BrandLogo height={view === 'dashboard' ? 40 : 56} className="mx-auto" />
+      <div className={view === 'dashboard' ? 'flex-1 flex flex-col items-center gap-8 px-4 pb-16 pt-8' : 'flex-1 flex flex-col items-center justify-center p-4 gap-6'}>
+        {view !== 'dashboard' && <BrandLogo height={56} className="mx-auto" />}
 
         {expiredNotice && view === 'login' && (
-          <div className="w-full max-w-md rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+          <div role="status" className="w-full max-w-md rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
             {t('sessionExpired')}
           </div>
         )}
@@ -149,6 +166,7 @@ export default function PortalClient() {
       {view === 'dashboard' && token && (
         <PortalSessionMonitor
           inactivityTimeoutMs={inactivityMs}
+          expiresAtMs={expiresAtMs}
           onTimeout={handleSessionTimeout}
         />
       )}

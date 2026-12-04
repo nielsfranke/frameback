@@ -13,6 +13,7 @@ import { useToast } from './Toast'
 import { Menu } from './Menu'
 import { FolderMoveDialog, FolderNameDialog, MoveDialog } from './FolderDialogs'
 import { ApproveProjectDialog } from './ApproveProjectDialog'
+import { ConfirmDialog } from './ConfirmDialog'
 import FolderBrowser, { FolderBreadcrumb } from './FolderBrowser'
 import { rememberView } from './StudioNav'
 import SortByClient from './SortByClient'
@@ -74,7 +75,6 @@ export function Row({ p, view, selected = false, selection = [], onToggle, onMov
 }) {
   const t = useTranslations('studio')
   const format = useFormatter()
-  const now = useNow({ updateInterval: 60_000 })
   const router = useRouter()
   const toast = useToast()
   const { archive, restore, setCompleted } = useStudioActions()
@@ -82,18 +82,21 @@ export function Row({ p, view, selected = false, selection = [], onToggle, onMov
   const href = `/admin/projects/${p.id}`
   const client = clientName(p)
   const open = () => { rememberView(view); router.push(href) }
+  const cols = onToggle
+    ? 'grid-cols-[22px_72px_minmax(0,1fr)_32px] md:grid-cols-[22px_88px_minmax(0,1fr)_200px_32px] xl:grid-cols-[22px_88px_minmax(0,1fr)_210px_250px_32px]'
+    : 'grid-cols-[72px_minmax(0,1fr)_32px] md:grid-cols-[88px_minmax(0,1fr)_200px_32px] xl:grid-cols-[88px_minmax(0,1fr)_210px_250px_32px]'
   return (
     <div
-      role="row"
+      role="listitem"
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(selected ? selection : [p.id]))
         e.dataTransfer.effectAllowed = 'move'
       }}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input')) open() }}
-      className={`grid cursor-pointer grid-cols-[22px_72px_minmax(0,1fr)_32px] items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2.5 first:border-t-0 hover:bg-background/50 md:grid-cols-[22px_88px_minmax(0,1fr)_200px_32px] xl:grid-cols-[22px_88px_minmax(0,1fr)_210px_250px_32px] ${selected ? 'bg-primary/10' : ''}`}
+      className={`grid cursor-pointer ${cols} items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2.5 first:border-t-0 hover:bg-background/50 ${selected ? 'bg-primary/10' : ''}`}
     >
-      {onToggle ? <input type="checkbox" checked={selected} onChange={onToggle} aria-label={t('selectProject', { title: p.title })} className="h-4 w-4 cursor-pointer accent-primary" /> : <span />}
+      {onToggle && <input type="checkbox" checked={selected} onChange={onToggle} aria-label={t('selectProject', { title: p.title })} className="h-4 w-4 cursor-pointer accent-primary" />}
       <div className="aspect-video w-[72px] overflow-hidden rounded-md bg-muted md:w-[88px]">
         {p.thumbnailUrl
           // eslint-disable-next-line @next/next/no-img-element
@@ -149,18 +152,20 @@ function Inner() {
   const sp = useSearchParams()
   const router = useRouter()
   const view = viewFromParams(sp)
-  const { projects, folders, loading, error, reload } = useStudioData()
+  const { projects, folders, loading, hasLoaded, error, reload } = useStudioData()
   const { archive, restore, setCompleted, createFolder, renameFolder, deleteFolder } = useStudioActions()
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<Sort>('activity')
   const [sel, setSel] = useState<Set<string>>(new Set())
+  const [bulkBusy, setBulkBusy] = useState(false)
   const [moving, setMoving] = useState<string[] | null>(null)
   const [renaming, setRenaming] = useState(false)
+  const [deletingFolder, setDeletingFolder] = useState<StudioFolder | null>(null)
   const [movingFolder, setMovingFolder] = useState<StudioFolder | null>(null)
   const [creatingFolder, setCreatingFolder] = useState(false)
   const viewKey = JSON.stringify(view)
-  // coming back from a project page (created, renamed, deleted …): fetch fresh rows
-  useEffect(() => { void reload() }, [reload])
+  // coming back from a project page (created, renamed, deleted …): fetch fresh rows if stale
+  useEffect(() => { void reload({ ifStaleMs: 2000 }) }, [reload])
   // a selection never outlives the list it was made in
   useEffect(() => { setSel(new Set()) }, [viewKey, q])
 
@@ -208,16 +213,13 @@ function Inner() {
             items={[
               { label: t('renameFolder'), icon: <Pencil className="h-4 w-4" />, onSelect: () => setRenaming(true) },
               { label: t('moveTo'), icon: <FolderInput className="h-4 w-4" />, onSelect: () => setMovingFolder(folder) },
-              { label: t('deleteFolder'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: async () => {
-                if (!window.confirm(t('deleteFolderConfirm', { name: folder.name }))) return
-                if (await deleteFolder(folder.id)) router.push(viewHref(folder.parentId ? { kind: 'folder', id: folder.parentId } : { kind: 'nofolder' }))
-              } },
+              { label: t('deleteFolder'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => setDeletingFolder(folder) },
             ]}
           />
         )}
         {browsing && canAddSubfolder && (
           <Button variant="outline" className="ml-auto" aria-label={view.kind === 'folder' ? t('newSubfolder') : t('newFolder')} onClick={() => setCreatingFolder(true)}>
-            <FolderPlus className="mr-1.5 h-4 w-4" /><span className="hidden sm:inline">{view.kind === 'folder' ? t('newSubfolder') : t('newFolder')}</span>
+            <FolderPlus className="h-4 w-4 sm:mr-1.5" /><span className="hidden sm:inline">{view.kind === 'folder' ? t('newSubfolder') : t('newFolder')}</span>
           </Button>
         )}
         <Button asChild className={browsing && canAddSubfolder ? '' : 'ml-auto'}><Link href={view.kind === 'folder' ? `/admin/projects/new?folder=${view.id}` : '/admin/projects/new'}><Plus className="mr-1.5 h-4 w-4" />{t('newProject')}</Link></Button>
@@ -239,8 +241,15 @@ function Inner() {
       {browsing && !loading && <FolderBrowser parentId={browseParent} />}
       {browsing && hasSubfolders && list.length > 0 && <h2 className="mb-2 text-xs font-semibold text-muted-foreground">{view.kind === 'nofolder' ? t('noFolder') : t('projectsHere')}</h2>}
 
-      {error ? (
-        <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm">
+      {error && hasLoaded && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-2.5 text-sm">
+          <span>{t('loadFailed')}</span>
+          <Button variant="outline" size="sm" onClick={() => reload()}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />{t('retry')}</Button>
+        </div>
+      )}
+
+      {error && !hasLoaded ? (
+        <div role="alert" className="rounded-xl border border-dashed border-border p-8 text-center text-sm">
           {t('loadFailed')} <Button variant="outline" size="sm" className="ml-2" onClick={() => reload()}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />{t('retry')}</Button>
         </div>
       ) : loading ? (
@@ -254,27 +263,29 @@ function Inner() {
           </div>
         )
       ) : (
-        <div role="table" aria-label={title} className="overflow-hidden rounded-xl border border-border bg-card shadow-elevation-sm">
-          <div role="row" className="flex items-center gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-elevation-sm">
+          <div className="flex items-center gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground">
             <input type="checkbox" checked={allSelected} onChange={() => setSel(allSelected ? new Set() : new Set(list.map((p) => p.id)))} aria-label={t('selectAll')} className="h-4 w-4 cursor-pointer accent-primary" />
             <span>{selection.length ? t('selectedN', { n: selection.length }) : t('selectHint')}</span>
           </div>
-          {list.map((p) => (
-            <Row key={p.id} p={p} view={view} selected={sel.has(p.id)} selection={selection} onToggle={() => toggle(p.id)} onMove={setMoving} />
-          ))}
+          <div role="list" aria-label={title}>
+            {list.map((p) => (
+              <Row key={p.id} p={p} view={view} selected={sel.has(p.id)} selection={selection} onToggle={() => toggle(p.id)} onMove={setMoving} />
+            ))}
+          </div>
         </div>
       )}
 
       {selection.length > 0 && (
         <div role="region" aria-label={t('selection')} className="sticky bottom-4 z-30 mx-auto mt-3 flex w-max max-w-full flex-wrap items-center gap-2 rounded-xl bg-neutral-900 py-2 pl-4 pr-2 text-sm text-white shadow-elevation-lg animate-in fade-in slide-in-from-bottom-2">
           <span><b>{selection.length}</b> {t('selected')}</span>
-          <Button size="sm" variant="secondary" onClick={() => setMoving(selection)}><FolderInput className="mr-1.5 h-4 w-4" />{t('moveTo')}</Button>
+          <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={() => setMoving(selection)}><FolderInput className="mr-1.5 h-4 w-4" />{t('moveTo')}</Button>
           {!archiveView && (doneView
-            ? <Button size="sm" variant="secondary" onClick={async () => { if (await setCompleted(selection, false)) setSel(new Set()) }}><RotateCcw className="mr-1.5 h-4 w-4" />{t('reopen')}</Button>
-            : <Button size="sm" variant="secondary" onClick={async () => { if (await setCompleted(selection, true)) setSel(new Set()) }}><CircleCheck className="mr-1.5 h-4 w-4" />{t('complete')}</Button>)}
+            ? <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={async () => { setBulkBusy(true); try { if (await setCompleted(selection, false)) setSel(new Set()) } finally { setBulkBusy(false) } }}><RotateCcw className="mr-1.5 h-4 w-4" />{t('reopen')}</Button>
+            : <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={async () => { setBulkBusy(true); try { if (await setCompleted(selection, true)) setSel(new Set()) } finally { setBulkBusy(false) } }}><CircleCheck className="mr-1.5 h-4 w-4" />{t('complete')}</Button>)}
           {archiveView
-            ? <Button size="sm" variant="secondary" onClick={async () => { await restore(selection); setSel(new Set()) }}><ArchiveRestore className="mr-1.5 h-4 w-4" />{t('restore')}</Button>
-            : <Button size="sm" variant="secondary" onClick={async () => { await archive(selection); setSel(new Set()) }}><Archive className="mr-1.5 h-4 w-4" />{t('archiveAction')}</Button>}
+            ? <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={async () => { setBulkBusy(true); try { if (await restore(selection)) setSel(new Set()) } finally { setBulkBusy(false) } }}><ArchiveRestore className="mr-1.5 h-4 w-4" />{t('restore')}</Button>
+            : <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={async () => { setBulkBusy(true); try { if (await archive(selection)) setSel(new Set()) } finally { setBulkBusy(false) } }}><Archive className="mr-1.5 h-4 w-4" />{t('archiveAction')}</Button>}
           <button type="button" onClick={() => setSel(new Set())} aria-label={t('clearSelection')} className="rounded-md p-1.5 hover:bg-white/10"><X className="h-4 w-4" /></button>
         </div>
       )}
@@ -288,6 +299,20 @@ function Inner() {
       <FolderMoveDialog folder={movingFolder} onOpenChange={(o) => { if (!o) setMovingFolder(null) }} />
       <FolderNameDialog open={creatingFolder} onOpenChange={setCreatingFolder} title={view.kind === 'folder' ? t('newSubfolderIn', { name: folder?.name ?? '' }) : t('newFolder')} onSubmit={(name) => createFolder(name, browseParent)} />
       {folder && <FolderNameDialog open={renaming} onOpenChange={setRenaming} initial={folder.name} title={t('renameFolder')} onSubmit={(name) => renameFolder(folder.id, name)} />}
+      <ConfirmDialog
+        open={!!deletingFolder}
+        onOpenChange={(o) => { if (!o) setDeletingFolder(null) }}
+        title={t('deleteFolder')}
+        description={deletingFolder ? t('deleteFolderConfirm', { name: deletingFolder.name }) : undefined}
+        confirmLabel={t('deleteFolder')}
+        destructive
+        onConfirm={async () => {
+          if (!deletingFolder) return false
+          const ok = await deleteFolder(deletingFolder.id)
+          if (ok) router.push(viewHref(deletingFolder.parentId ? { kind: 'folder', id: deletingFolder.parentId } : { kind: 'nofolder' }))
+          return ok
+        }}
+      />
     </div>
   )
 }

@@ -144,12 +144,14 @@ export default function PhotoGrid({
                       aria-pressed={isSelected}
                       aria-label={`${t('selectPhoto')}: ${photo.fileName}`}
                       className={cn(
-                        'absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border motion-safe:transition-all motion-safe:duration-200 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:hidden',
+                        'absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border motion-safe:transition-all motion-safe:duration-200 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring',
                         isSelected
                           ? 'border-primary bg-primary text-primary-foreground opacity-100'
                           : cn(
-                              'border-white/90 bg-black/10 text-transparent hover:bg-black/30',
-                              selecting ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100'
+                              'border-white/90 bg-black/20 text-transparent hover:bg-black/35',
+                              selecting
+                                ? 'opacity-100'
+                                : 'opacity-0 [@media(hover:none)]:opacity-75 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100'
                             )
                       )}
                     >

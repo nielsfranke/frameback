@@ -37,7 +37,8 @@ export function useStudioActions() {
       toast(t('archived', { n: items.length }), items.length ? async () => {
         try { await apiPost('/api/projects/restore', { items }); await reload(); toast(t('undone')) } catch { fail() }
       } : undefined)
-    } catch { fail() }
+      return true
+    } catch { fail(); return false }
   }, [reload, toast, t, fail])
 
   const restore = useCallback(async (projectIds: string[]) => {
@@ -45,7 +46,8 @@ export function useStudioActions() {
       await apiPost('/api/projects/restore', { items: projectIds.map((id) => ({ id })) })
       await reload()
       toast(t('restored', { n: projectIds.length }))
-    } catch { fail() }
+      return true
+    } catch { fail(); return false }
   }, [reload, toast, t, fail])
 
   /** "Abschließen" (completed) / "Wieder öffnen"; undo flips exactly the changed ones back */

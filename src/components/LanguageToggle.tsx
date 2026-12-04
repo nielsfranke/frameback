@@ -1,7 +1,8 @@
 'use client'
 
 import { Globe } from 'lucide-react'
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
+import { useLocale } from 'next-intl'
 
 interface LocaleOption {
   code: string
@@ -14,9 +15,14 @@ interface LanguageToggleProps {
 }
 
 export default function LanguageToggle({ onChange }: LanguageToggleProps) {
-  const [locale, setLocale] = useState<string>('en')
+  const activeLocale = useLocale()
+  const [locale, setLocale] = useState<string>(activeLocale || 'en')
   const [availableLocales, setAvailableLocales] = useState<LocaleOption[]>([])
   const [mounted, setMounted] = useState(false)
+  const activeLocaleRef = useRef(activeLocale)
+  useEffect(() => {
+    activeLocaleRef.current = activeLocale
+  }, [activeLocale])
 
   const fetchLanguageSettings = useCallback(async (): Promise<{ defaultLanguage: string; locales: LocaleOption[] }> => {
     try {
@@ -39,25 +45,30 @@ export default function LanguageToggle({ onChange }: LanguageToggleProps) {
     async function init() {
       const { defaultLanguage, locales } = await fetchLanguageSettings()
 
+      const applyInitial = (target: string) => {
+        setLocale(target)
+        onChange?.(target)
+        if (target !== activeLocaleRef.current) {
+          window.dispatchEvent(new CustomEvent('shareLocaleChange', { detail: target }))
+        }
+      }
+
       // Priority: localStorage > browser language > admin default
       const saved = localStorage.getItem('shareLanguage')
-      if (saved) {
-        setLocale(saved)
-        onChange?.(saved)
+      if (saved && locales.some(l => l.code === saved)) {
+        applyInitial(saved)
         return
       }
 
       // Auto-detect from browser language
       const browserLang = navigator.language?.split('-')[0] || 'en'
       if (locales.some(l => l.code === browserLang)) {
-        setLocale(browserLang)
-        onChange?.(browserLang)
+        applyInitial(browserLang)
         return
       }
 
       // Fall back to admin default
-      setLocale(defaultLanguage)
-      onChange?.(defaultLanguage)
+      applyInitial(defaultLanguage)
     }
 
     init()
@@ -88,12 +99,13 @@ export default function LanguageToggle({ onChange }: LanguageToggleProps) {
 
   return (
     <button
+      type="button"
       onClick={cycleLanguage}
       className="p-2 rounded-lg border border-border bg-background hover:bg-accent hover:text-accent-foreground transition-colors shadow-sm flex items-center gap-1.5"
-      aria-label={`Language: ${currentLocale?.name || 'English'}`}
-      title={currentLocale?.name || 'English'}
+      aria-label={currentLocale?.name || label}
+      title={currentLocale?.name || label}
     >
-      <Globe className="h-5 w-5 text-foreground" />
+      <Globe className="h-5 w-5 text-foreground" aria-hidden="true" />
       <span className="text-xs font-medium text-foreground">{label}</span>
     </button>
   )

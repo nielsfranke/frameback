@@ -228,12 +228,12 @@ export default function AdminSidebar() {
       )}
 
       <nav className="flex-1 space-y-1 overflow-y-auto p-2">
-        {studioV2 && showLabels && (
-          <StudioNav projectsLabel={t('projects')} projectsIcon={<FolderKanban className="h-5 w-5 shrink-0" />} />
+        {studioV2 && (
+          <StudioNav collapsed={!showLabels} projectsLabel={t('projects')} projectsIcon={<FolderKanban className="h-5 w-5 shrink-0" />} />
         )}
-        {navLinks.filter((link) => !(studioV2 && showLabels && link.href === '/admin/projects')).map((link) => {
+        {navLinks.filter((link) => !(studioV2 && link.href === '/admin/projects')).map((link) => {
           const Icon = link.icon
-          const isActive = pathname === link.href || (link.href !== '/admin/projects' && pathname?.startsWith(link.href))
+          const isActive = pathname === link.href || pathname?.startsWith(`${link.href}/`)
 
           return (
             <Link

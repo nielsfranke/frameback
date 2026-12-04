@@ -193,7 +193,11 @@ export default function PhotoDeliveryGallery({
           <img
             src={coverUrl}
             alt=""
+            ref={(el) => {
+              if (el?.complete && el.naturalWidth > 0 && !coverLoaded) setCoverLoaded(true)
+            }}
             onLoad={() => setCoverLoaded(true)}
+            onError={() => setCoverLoaded(true)}
             className={cn(
               'absolute inset-0 -z-10 h-full w-full object-cover object-[50%_30%] motion-safe:transition-opacity motion-safe:duration-700 motion-safe:ease-out',
               coverLoaded ? 'opacity-100' : 'opacity-0'
@@ -229,7 +233,7 @@ export default function PhotoDeliveryGallery({
           <div className="flex items-center gap-1.5 sm:gap-2">
             <div className="flex items-center gap-1.5">
               {onBack && (
-                <Button variant="outline" size="sm" onClick={onBack} title={backLabel ?? ts('backToOverview')} className={BAR_BUTTON}>
+                <Button variant="outline" size="sm" onClick={onBack} aria-label={backLabel ?? ts('backToOverview')} title={backLabel ?? ts('backToOverview')} className={BAR_BUTTON}>
                   <Grid3X3 />
                   <span className="hidden sm:inline">{backLabel ?? ts('backToOverview')}</span>
                 </Button>
@@ -282,7 +286,9 @@ export default function PhotoDeliveryGallery({
                     size="sm"
                     onClick={() => (visibleAlbums.length > 1 ? setDownloadMenuOpen(open => !open) : runDownload('album'))}
                     disabled={downloading}
+                    aria-haspopup={visibleAlbums.length > 1 ? 'menu' : undefined}
                     aria-expanded={visibleAlbums.length > 1 ? downloadMenuOpen : undefined}
+                    aria-label={visibleAlbums.length > 1 ? tc('download') : t('downloadAlbum')}
                     className={BAR_BUTTON}
                     title={visibleAlbums.length > 1 ? tc('download') : t('downloadAlbum')}
                   >
@@ -290,10 +296,11 @@ export default function PhotoDeliveryGallery({
                     <span className="hidden sm:inline">{tc('download')}</span>
                   </Button>
                   {downloadMenuOpen && (
-                    <div className="absolute right-0 top-full z-50 mt-2 w-64 overflow-hidden rounded-md border border-border bg-popover py-1 text-popover-foreground shadow-elevation-lg">
+                    <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-64 overflow-hidden rounded-md border border-border bg-popover py-1 text-popover-foreground shadow-elevation-lg">
                       {selectedAlbum && (
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => runDownload('album')}
                           className="flex w-full flex-col items-start px-4 py-2.5 text-left transition-colors hover:bg-accent focus:bg-accent focus:outline-none"
                         >
@@ -303,6 +310,7 @@ export default function PhotoDeliveryGallery({
                       )}
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => runDownload('project')}
                         className="flex w-full px-4 py-2.5 text-left text-sm transition-colors hover:bg-accent focus:bg-accent focus:outline-none"
                       >
@@ -354,14 +362,25 @@ export default function PhotoDeliveryGallery({
 
       <footer className="flex flex-col items-center gap-4 px-4 pb-10 pt-16">
         <BrandLogo height={28} />
-        <a
-          href="https://www.vitransfer.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-xs text-muted-foreground/60 transition-colors hover:text-muted-foreground"
-        >
-          Powered by Frameback · <a href={SOURCE_CODE_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">Source (AGPL-3.0)</a>
-        </a>
+        <p className="text-xs text-muted-foreground/60">
+          <a
+            href="https://www.vitransfer.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="transition-colors hover:text-muted-foreground"
+          >
+            Powered by Frameback
+          </a>
+          {' · '}
+          <a
+            href={SOURCE_CODE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-2 transition-colors hover:text-muted-foreground hover:underline"
+          >
+            Source (AGPL-3.0)
+          </a>
+        </p>
       </footer>
 
       {/* Selection bar */}

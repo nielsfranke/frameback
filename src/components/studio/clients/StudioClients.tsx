@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { apiDelete, apiFetch, apiPatch, apiPost } from '@/lib/api-client'
 import { Menu } from '../Menu'
+import { ConfirmDialog } from '../ConfirmDialog'
 import { useToast } from '../Toast'
 import { useStudioData } from '../StudioData'
 import type { BackfillPlan } from '@/lib/clients'
@@ -37,6 +38,8 @@ export default function StudioClients() {
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null)
+  const [merging, setMerging] = useState<Dup | null>(null)
+  const [deleting, setDeleting] = useState<ClientRow | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -54,7 +57,15 @@ export default function StudioClients() {
 
   const openPreview = async () => {
     setBusy(true)
-    try { const r = await apiFetch('/api/studio/clients/backfill', { cache: 'no-store' }); if (r.ok) setPlan(await r.json()) } finally { setBusy(false) }
+    try {
+      const r = await apiFetch('/api/studio/clients/backfill', { cache: 'no-store' })
+      if (!r.ok) { toast(ts('actionFailed')); return }
+      setPlan(await r.json())
+    } catch {
+      toast(ts('actionFailed'))
+    } finally {
+      setBusy(false)
+    }
   }
   const applyPreview = async () => {
     if (!plan) return
@@ -72,44 +83,51 @@ export default function StudioClients() {
       await load(); void reloadOverview()
     } catch { toast(ts('actionFailed')) } finally { setBusy(false) }
   }
-  const merge = async (d: Dup) => {
-    if (!window.confirm(t('mergeConfirm', { source: d.a.name, target: d.b.name }))) return
+  const confirmMerge = async (d: Dup) => {
     try {
       await apiPost('/api/studio/clients/merge', { sourceId: d.a.id, targetId: d.b.id })
       toast(t('merged', { source: d.a.name, target: d.b.name }))
       await load(); void reloadOverview()
-    } catch { toast(ts('actionFailed')) }
+      return true
+    } catch { toast(ts('actionFailed')); return false }
   }
   const keep = async (d: Dup) => {
-    try { await apiPost('/api/studio/clients/keep', { aId: d.a.id, bId: d.b.id }); toast(t('keptSeparate')); await load() } catch { toast(ts('actionFailed')) }
+    setBusy(true)
+    try { await apiPost('/api/studio/clients/keep', { aId: d.a.id, bId: d.b.id }); toast(t('keptSeparate')); await load() }
+    catch { toast(ts('actionFailed')) }
+    finally { setBusy(false) }
   }
   const create = async () => {
     const name = newName.trim()
-    if (!name) return
+    if (!name || busy) return
+    setBusy(true)
     try {
       const r = await apiPost<{ company?: { id: string }; id?: string }>('/api/clients', { name })
       setCreating(false); setNewName('')
       const id = r.company?.id ?? r.id
       if (id) router.push(`/admin/clients/${id}`); else await load()
     } catch { toast(ts('actionFailed')) }
+    finally { setBusy(false) }
   }
 
   const saveEdit = async () => {
-    if (!editing?.name.trim()) return
+    if (!editing?.name.trim() || busy) return
+    setBusy(true)
     try { await apiPatch(`/api/clients/${editing.id}`, { name: editing.name.trim() }); setEditing(null); await load(); void reloadOverview() }
     catch (e) { toast(e instanceof Error && e.message && !/^HTTP \d/.test(e.message) ? e.message : ts('actionFailed')) }
+    finally { setBusy(false) }
   }
-  const remove = async (c: ClientRow) => {
-    if (!window.confirm(t('deleteConfirmShort', { name: c.name }))) return
-    try { await apiDelete(`/api/clients/${c.id}`); toast(t('deleted', { name: c.name })); await load(); void reloadOverview() } catch { toast(ts('actionFailed')) }
+  const confirmRemove = async (c: ClientRow) => {
+    try { await apiDelete(`/api/clients/${c.id}`); toast(t('deleted', { name: c.name })); await load(); void reloadOverview(); return true }
+    catch { toast(ts('actionFailed')); return false }
   }
 
   // plan grouped by client for the preview
   const grouped = useMemo(() => {
-    const m = new Map<string, { name: string; isNew: boolean; projects: string[] }>()
+    const m = new Map<string, { key: string; name: string; isNew: boolean; projects: string[] }>()
     for (const i of plan?.items ?? []) {
       const k = i.clientId ?? `new:${i.clientName.toLocaleLowerCase()}`
-      const cur = m.get(k) ?? { name: i.clientName, isNew: i.action === 'create', projects: [] }
+      const cur = m.get(k) ?? { key: k, name: i.clientName, isNew: i.action === 'create', projects: [] }
       cur.projects.push(i.projectTitle)
       m.set(k, cur)
     }
@@ -136,8 +154,8 @@ export default function StudioClients() {
           <GitMerge className="h-4 w-4 text-warning" />
           <span>{t.rich('duplicate', { a: () => <b>{d.a.name}</b>, b: () => <b>{d.b.name}</b>, n: d.a.projects })}</span>
           <div className="ml-auto flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => keep(d)}>{t('keepSeparate')}</Button>
-            <Button size="sm" onClick={() => merge(d)}>{t('merge')}</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => keep(d)}>{t('keepSeparate')}</Button>
+            <Button size="sm" disabled={busy} onClick={() => setMerging(d)}>{t('merge')}</Button>
           </div>
         </div>
       ))}
@@ -182,7 +200,7 @@ export default function StudioClients() {
                   <td className="px-2 py-3 text-right">
                     <Menu label={t('clientActionsFor', { name: c.name })} trigger={<MoreHorizontal className="h-4 w-4" />} items={[
                       { label: t('edit'), icon: <Pencil className="h-4 w-4" />, onSelect: () => setEditing({ id: c.id, name: c.name }) },
-                      { label: t('delete'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => void remove(c) },
+                      { label: t('delete'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => setDeleting(c) },
                     ]} />
                   </td>
                 </tr>
@@ -200,7 +218,7 @@ export default function StudioClients() {
           </DialogHeader>
           <div className="max-h-[50vh] space-y-2 overflow-y-auto">
             {grouped.map((g) => (
-              <div key={g.name} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
+              <div key={g.key} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
                 <div className="text-sm"><b>{g.name}</b> <span className="text-muted-foreground">· {g.isNew ? t('newClientBadge') : t('existingClientBadge')} · {t('projectsN', { n: g.projects.length })}</span></div>
                 <div className="text-xs text-muted-foreground">{g.projects.join(', ')}</div>
               </div>
@@ -208,37 +226,56 @@ export default function StudioClients() {
           </div>
           {plan && plan.ambiguous.length > 0 && <p className="text-xs text-muted-foreground">{t('backfillAmbiguous', { n: plan.ambiguous.length })}</p>}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPlan(null)}>{ts('cancel')}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setPlan(null)}>{ts('cancel')}</Button>
             <Button onClick={applyPreview} disabled={busy || !plan?.items.length}>{t('backfillApply', { n: plan?.items.length ?? 0 })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!editing} onOpenChange={(o) => { if (!o) setEditing(null) }}>
+      <Dialog open={!!editing} onOpenChange={(o) => { if (!o && !busy) setEditing(null) }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader><DialogTitle>{t('editClient')}</DialogTitle><DialogDescription>{t('renameHint')}</DialogDescription></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); void saveEdit() }}>
-            <Input autoFocus value={editing?.name ?? ''} maxLength={200} onChange={(e) => setEditing((c) => c && { ...c, name: e.target.value })} aria-label={t('clientName')} />
+            <Input autoFocus value={editing?.name ?? ''} maxLength={200} disabled={busy} onChange={(e) => setEditing((c) => c && { ...c, name: e.target.value })} aria-label={t('clientName')} />
             <DialogFooter className="mt-4">
-              <Button type="button" variant="outline" onClick={() => setEditing(null)}>{ts('cancel')}</Button>
-              <Button type="submit" disabled={!editing?.name.trim()}>{ts('save')}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>{ts('cancel')}</Button>
+              <Button type="submit" disabled={busy || !editing?.name.trim()}>{ts('save')}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={creating} onOpenChange={setCreating}>
+      <Dialog open={creating} onOpenChange={(o) => { if (!busy) setCreating(o) }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader><DialogTitle>{t('newClient')}</DialogTitle><DialogDescription>{t('newClientHint')}</DialogDescription></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); void create() }}>
-            <Input autoFocus value={newName} maxLength={200} onChange={(e) => setNewName(e.target.value)} placeholder={t('clientName')} aria-label={t('clientName')} />
+            <Input autoFocus value={newName} maxLength={200} disabled={busy} onChange={(e) => setNewName(e.target.value)} placeholder={t('clientName')} aria-label={t('clientName')} />
             <DialogFooter className="mt-4">
-              <Button type="button" variant="outline" onClick={() => setCreating(false)}>{ts('cancel')}</Button>
-              <Button type="submit" disabled={!newName.trim()}>{t('create')}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setCreating(false)}>{ts('cancel')}</Button>
+              <Button type="submit" disabled={busy || !newName.trim()}>{t('create')}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!merging}
+        onOpenChange={(o) => { if (!o) setMerging(null) }}
+        title={t('merge')}
+        description={merging ? t('mergeConfirm', { source: merging.a.name, target: merging.b.name }) : undefined}
+        confirmLabel={t('merge')}
+        onConfirm={() => merging ? confirmMerge(merging) : false}
+      />
+
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(o) => { if (!o) setDeleting(null) }}
+        title={t('delete')}
+        description={deleting ? t('deleteConfirmShort', { name: deleting.name }) : undefined}
+        confirmLabel={t('delete')}
+        destructive
+        onConfirm={() => deleting ? confirmRemove(deleting) : false}
+      />
     </div>
   )
 }

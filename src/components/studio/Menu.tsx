@@ -33,11 +33,14 @@ export function Menu({ label, trigger, items, align = 'right', className = '' }:
     const place = () => {
       const r = btn.current!.getBoundingClientRect()
       const h = list.current?.offsetHeight ?? 240
+      const w = list.current?.offsetWidth ?? 210
       const up = r.bottom + h + 8 > window.innerHeight && r.top > h + 8
+      const clampedLeft = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8))
+      const clampedRight = Math.min(Math.max(8, window.innerWidth - r.right), Math.max(8, window.innerWidth - w - 8))
       setPos({
         position: 'fixed',
-        top: up ? r.top - h - 4 : r.bottom + 4,
-        ...(align === 'right' ? { right: Math.max(8, window.innerWidth - r.right) } : { left: Math.max(8, r.left) }),
+        top: Math.max(8, up ? r.top - h - 4 : r.bottom + 4),
+        ...(align === 'right' ? { right: clampedRight } : { left: clampedLeft }),
       })
     }
     place()
@@ -62,9 +65,24 @@ export function Menu({ label, trigger, items, align = 'right', className = '' }:
     if (placed) list.current?.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus({ preventScroll: true })
   }, [placed])
   const onListKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Tab') {
+      setOpen(false)
+      return
+    }
+    const all = [...(list.current?.querySelectorAll<HTMLButtonElement>('[role=menuitem]') ?? [])]
+    if (all.length === 0) return
+    if (e.key === 'Home') {
+      e.preventDefault()
+      all[0]?.focus()
+      return
+    }
+    if (e.key === 'End') {
+      e.preventDefault()
+      all[all.length - 1]?.focus()
+      return
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     e.preventDefault()
-    const all = [...(list.current?.querySelectorAll<HTMLButtonElement>('[role=menuitem]') ?? [])]
     const i = all.indexOf(document.activeElement as HTMLButtonElement)
     all[(i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus()
   }
@@ -93,11 +111,17 @@ export function Menu({ label, trigger, items, align = 'right', className = '' }:
         >
           {items.map((it, i) => (
             <div key={i}>
-              {it.separatorBefore && <div className="my-1 border-t border-border" />}
+              {it.separatorBefore && <div role="separator" className="my-1 border-t border-border" />}
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => { setOpen(false); it.onSelect() }}
+                onClick={() => {
+                  setOpen(false)
+                  it.onSelect()
+                  requestAnimationFrame(() => {
+                    if (document.activeElement === document.body) btn.current?.focus()
+                  })
+                }}
                 className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-accent focus:bg-accent focus:outline-none ${it.danger ? 'text-destructive' : ''}`}
               >
                 {it.icon}

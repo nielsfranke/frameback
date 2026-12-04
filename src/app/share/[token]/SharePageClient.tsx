@@ -62,6 +62,8 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
   const [sendingOtp, setSendingOtp] = useState(false)
   const [error, setError] = useState('')
   const [project, setProject] = useState<any>(null)
+  const [projectLoading, setProjectLoading] = useState(true)
+  const [loadError, setLoadError] = useState<'not_found' | 'error' | null>(null)
   const [comments, setComments] = useState<any[]>([])
   const [_commentsLoading, setCommentsLoading] = useState(false)
   const [_companyName, setCompanyName] = useState('Studio')
@@ -243,6 +245,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
               if (claimResponse.ok) {
                 const claimData = await claimResponse.json()
                 if (claimData.shareToken) {
+                  setProjectLoading(true)
                   setShareToken(claimData.shareToken)
                   saveShareToken(storageKey, claimData.shareToken)
                   setIsAuthenticated(true)
@@ -265,9 +268,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
               if (guestResponse.ok) {
                 const guestData = await guestResponse.json()
                 if (guestData.shareToken) {
-                  // Setting the token re-runs this effect (shareToken is in deps).
-                  // Don't recurse here — the closure's shareToken is stale (null)
-                  // and a recursive call would re-trigger the same 401 → guest path.
+                  setProjectLoading(true)
                   setShareToken(guestData.shareToken)
                   saveShareToken(storageKey, guestData.shareToken)
                   setIsGuest(true)
@@ -282,38 +283,58 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
 
           setIsPasswordProtected(true)
           setIsAuthenticated(false)
+          setProjectLoading(false)
           setAuthMode(data.authMode || 'PASSWORD')
           setGuestMode(data.guestMode || false)
           return
         }
 
         if (response.status === 403 || response.status === 404) {
+          if (isMounted) {
+            setIsPasswordProtected(false)
+            setProjectLoading(false)
+            setLoadError('not_found')
+          }
           return
         }
 
-        if (response.ok) {
-          const projectData = await response.json()
-          if (projectData.shareToken) {
-            setShareToken(projectData.shareToken)
-            saveShareToken(storageKey, projectData.shareToken)
-          }
+        if (!response.ok) {
           if (isMounted) {
-            setProject(projectData)
-            setIsPasswordProtected(!!projectData.recipients && projectData.recipients.length > 0)
-            setIsAuthenticated(true)
-            setIsGuest(projectData.isGuest || false)
+            setIsPasswordProtected(false)
+            setProjectLoading(false)
+            setLoadError('error')
+          }
+          return
+        }
 
-            if (projectData.settings) {
-              setCompanyName(projectData.settings.companyName || 'Studio')
-              setDefaultQuality(projectData.previewResolution || projectData.settings.defaultPreviewResolution || '720p')
-            }
+        const projectData = await response.json()
+        if (projectData.shareToken) {
+          setShareToken(projectData.shareToken)
+          saveShareToken(storageKey, projectData.shareToken)
+        }
+        if (isMounted) {
+          setProject(projectData)
+          setLoadError(null)
+          setProjectLoading(false)
+          setIsPasswordProtected(!!projectData.recipients && projectData.recipients.length > 0)
+          setIsAuthenticated(true)
+          setIsGuest(projectData.isGuest || false)
 
-            if (projectData.feedbackEnabled) {
-              fetchComments()
-            }
+          if (projectData.settings) {
+            setCompanyName(projectData.settings.companyName || 'Studio')
+            setDefaultQuality(projectData.previewResolution || projectData.settings.defaultPreviewResolution || '720p')
+          }
+
+          if (projectData.feedbackEnabled && !(newShare && projectData.hasVideos)) {
+            fetchComments()
           }
         }
-      } catch (error) {
+      } catch {
+        if (isMounted) {
+          setIsPasswordProtected(false)
+          setProjectLoading(false)
+          setLoadError('error')
+        }
       }
     }
 
@@ -322,7 +343,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
     return () => {
       isMounted = false
     }
-  }, [token, shareToken, storageKey, fetchComments])
+  }, [token, shareToken, storageKey, fetchComments, newShare])
 
   useEffect(() => {
     if (project?.videosByName) {
@@ -480,6 +501,10 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
     let isMounted = true
 
     async function loadTokens() {
+      if (newShare && project?.hasVideos) {
+        setTokensLoading(false)
+        return
+      }
       if (!activeVideosRaw || activeVideosRaw.length === 0) {
         setTokensLoading(false)
         return
@@ -492,8 +517,8 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
       const tokenized = await fetchTokensForVideos(activeVideosRaw)
       if (isMounted) {
         setActiveVideos(tokenized)
+        setTokensLoading(false)
       }
-      setTokensLoading(false)
     }
 
     loadTokens()
@@ -501,12 +526,16 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
     return () => {
       isMounted = false
     }
-  }, [activeVideosRaw, shareToken, fetchTokensForVideos])
+  }, [activeVideosRaw, shareToken, fetchTokensForVideos, newShare, project?.hasVideos])
 
   useEffect(() => {
     let isMounted = true
 
     async function fetchThumbnails() {
+      if (newShare && project?.hasVideos) {
+        setThumbnailsLoading(false)
+        return
+      }
       if (!project?.videosByName || !shareToken) {
         return
       }
@@ -545,7 +574,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
     return () => {
       isMounted = false
     }
-  }, [project?.videosByName, shareToken, fetchVideoToken])
+  }, [project?.videosByName, project?.hasVideos, shareToken, fetchVideoToken, newShare])
 
   useEffect(() => {
     if (!project?.videosByName) return
@@ -668,6 +697,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
 
       if (response.ok) {
         const data = await response.json()
+        setProjectLoading(true)
         if (data.shareToken) {
           setShareToken(data.shareToken)
           saveShareToken(storageKey, data.shareToken)
@@ -700,6 +730,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
 
       if (response.ok) {
         const data = await response.json()
+        setProjectLoading(true)
         if (data.shareToken) {
           setShareToken(data.shareToken)
           saveShareToken(storageKey, data.shareToken)
@@ -728,6 +759,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
 
       if (response.ok) {
         const data = await response.json()
+        setProjectLoading(true)
         if (data.shareToken) {
           setShareToken(data.shareToken)
           saveShareToken(storageKey, data.shareToken)
@@ -784,6 +816,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
                 )}
                 <form onSubmit={handlePasswordSubmit} className="space-y-4">
                   <PasswordInput
+                    aria-label={t('password')}
                     placeholder={t('enterPassword')}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -826,6 +859,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
                   <form onSubmit={handleSendOtp} className="space-y-4">
                     <Input
                       type="email"
+                      aria-label={t('emailVerification')}
                       placeholder={t('enterEmail')}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -868,7 +902,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
                         }}
                         className="flex-1"
                       >
-                        Back
+                        {tc('back')}
                       </Button>
                       <Button
                         type="submit"
@@ -878,7 +912,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
                         className="flex-1"
                       >
                         <Check className="w-4 h-4 mr-2" />
-                        {loading ? 'Verifying...' : 'Verify'}
+                        {loading ? t('verifying') : t('verify')}
                       </Button>
                     </div>
                   </form>
@@ -887,7 +921,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
             )}
 
             {error && (
-              <div className="p-3 bg-destructive-visible border border-destructive-visible rounded-lg">
+              <div role="alert" className="p-3 bg-destructive-visible border border-destructive-visible rounded-lg">
                 <p className="text-sm text-destructive">{error}</p>
               </div>
             )}
@@ -921,6 +955,27 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
   }
 
   if (!project) {
+    if (projectLoading) {
+      return (
+        <div className="flex-1 min-h-0 bg-background flex items-center justify-center">
+          <p className="text-muted-foreground">{tc('loading')}</p>
+        </div>
+      )
+    }
+    if (loadError === 'error') {
+      return (
+        <div className="flex-1 min-h-0 bg-background flex items-center justify-center p-4">
+          <Card className="bg-card border-border max-w-md w-full">
+            <CardContent className="py-10 text-center space-y-4">
+              <p className="text-muted-foreground">{tc('errorTryAgain')}</p>
+              <Button type="button" variant="outline" onClick={() => window.location.reload()}>
+                {tc('retry')}
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )
+    }
     return (
       <div className="flex-1 min-h-0 bg-background flex items-center justify-center p-4">
         <Card className="bg-card border-border">
@@ -983,7 +1038,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
           description={isGuest ? null : project.description}
           allowPhotoDownload={project.allowPhotoDownload && !isGuest}
           onBack={project.hasVideos ? backToOverview : undefined}
-          standalone={!project.hasVideos}
+          standalone={!project.hasVideos || newShare}
           actions={!isGuest && project.allowReverseShare && shareToken ? (
             <ReverseShareUploadPanel
               shareToken={shareToken}
@@ -1096,14 +1151,25 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
             )}
           </div>
           <div className="pb-4 text-center">
-            <a
-              href="https://www.vitransfer.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-muted-foreground/60 hover:text-muted-foreground transition-colors"
-            >
-              Powered by Frameback · <a href={SOURCE_CODE_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">Source (AGPL-3.0)</a>
-            </a>
+            <p className="text-xs text-muted-foreground/60">
+              <a
+                href="https://www.vitransfer.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-muted-foreground transition-colors"
+              >
+                Powered by Frameback
+              </a>
+              {' · '}
+              <a
+                href={SOURCE_CODE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline-offset-2 hover:underline hover:text-muted-foreground transition-colors"
+              >
+                Source (AGPL-3.0)
+              </a>
+            </p>
           </div>
         </div>
       </div>
@@ -1156,7 +1222,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
             <Card className="bg-card border-border">
               <CardContent className="py-12 text-center">
                 <p className="text-muted-foreground">
-                  {tokensLoading ? 'Loading video...' : 'No videos are ready for review yet. Please check back later.'}
+                  {tokensLoading ? tc('loading') : t('noVideosReady')}
                 </p>
               </CardContent>
             </Card>

@@ -3,16 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 
-const CHECK_INTERVAL = 30 * 1000
+const CHECK_INTERVAL = 15 * 1000
+const WARNING_TICK_INTERVAL = 1_000
 const WARNING_WINDOW_MS = 2 * 60 * 1000
 const DEFAULT_INACTIVITY_MS = 15 * 60 * 1000
 
 interface Props {
   inactivityTimeoutMs?: number
+  expiresAtMs?: number
   onTimeout: () => void
 }
 
-export default function PortalSessionMonitor({ inactivityTimeoutMs, onTimeout }: Props) {
+export default function PortalSessionMonitor({ inactivityTimeoutMs, expiresAtMs, onTimeout }: Props) {
   const t = useTranslations('session')
   const [showWarning, setShowWarning] = useState(false)
   const [timeRemaining, setTimeRemaining] = useState(0)
@@ -34,31 +36,48 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, onTimeout }:
   useEffect(() => {
     const onActivity = () => {
       lastActivityRef.current = Date.now()
-      setShowWarning(false)
+      if (!expiresAtMs || expiresAtMs - Date.now() > WARNING_WINDOW_MS) {
+        setShowWarning(false)
+      }
     }
-    const events = ['mousedown', 'mousemove', 'keypress', 'scroll', 'touchstart', 'click']
+    const events = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart', 'click']
     events.forEach((e) => document.addEventListener(e, onActivity, { passive: true, capture: true }))
 
     const timeoutMs = inactivityTimeoutMs && inactivityTimeoutMs > 0 ? inactivityTimeoutMs : DEFAULT_INACTIVITY_MS
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let cancelled = false
 
-    const timer = setInterval(() => {
-      const sinceActivity = Date.now() - lastActivityRef.current
-      const untilLogout = timeoutMs - sinceActivity
+    const tick = () => {
+      if (cancelled) return
+      const now = Date.now()
+      const sinceActivity = now - lastActivityRef.current
+      const untilInactivity = timeoutMs - sinceActivity
+      const untilAbsolute = expiresAtMs ? expiresAtMs - now : Infinity
+      const untilLogout = Math.min(untilInactivity, untilAbsolute)
+
       if (untilLogout <= 0) {
         handleTimeout()
-      } else if (untilLogout <= WARNING_WINDOW_MS) {
+        return
+      }
+      if (untilLogout <= WARNING_WINDOW_MS) {
         setShowWarning(true)
         setTimeRemaining(Math.ceil(untilLogout / 1000))
+        timer = setTimeout(tick, WARNING_TICK_INTERVAL)
       } else {
         setShowWarning(false)
+        const nextDelay = Math.min(CHECK_INTERVAL, Math.max(WARNING_TICK_INTERVAL, untilLogout - WARNING_WINDOW_MS))
+        timer = setTimeout(tick, nextDelay)
       }
-    }, CHECK_INTERVAL)
+    }
+
+    timer = setTimeout(tick, CHECK_INTERVAL)
 
     return () => {
+      cancelled = true
       events.forEach((e) => document.removeEventListener(e, onActivity, { capture: true } as any))
-      clearInterval(timer)
+      if (timer) clearTimeout(timer)
     }
-  }, [inactivityTimeoutMs, handleTimeout])
+  }, [inactivityTimeoutMs, expiresAtMs, handleTimeout])
 
   if (!showWarning) return null
 
@@ -66,11 +85,12 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, onTimeout }:
   const seconds = timeRemaining % 60
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 animate-in slide-in-from-bottom-5">
+    <div role="alert" aria-live="assertive" className="fixed bottom-4 right-4 z-50 animate-in slide-in-from-bottom-5">
       <div className="bg-warning-visible border-2 border-warning-visible rounded-lg shadow-lg p-4 max-w-sm">
         <div className="flex items-start gap-3">
           <div className="flex-shrink-0">
             <svg
+              aria-hidden="true"
               className="w-6 h-6 text-warning"
               fill="none"
               strokeLinecap="round"
@@ -84,7 +104,7 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, onTimeout }:
           </div>
           <div className="flex-1">
             <h3 className="text-sm font-semibold text-warning">{t('inactivityWarning')}</h3>
-            <p className="text-sm text-warning font-medium mt-1">
+            <p className="text-sm text-warning font-medium mt-1 tabular-nums">
               {t('logoutCountdown', { time: `${minutes}:${seconds.toString().padStart(2, '0')}` })}
             </p>
             <p className="text-xs text-warning font-medium mt-2">{t('stayLoggedIn')}</p>

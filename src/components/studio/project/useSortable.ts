@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 /**
  * Reorder a list by dragging a handle (mouse, pen, touch – only the handle captures,
@@ -18,7 +18,13 @@ export function useSortable(ids: string[], onCommit: (next: string[], prev: stri
   const [mode, setMode] = useState<'pointer' | 'keyboard' | null>(null)
   const rows = useRef(new Map<string, HTMLElement>())
   const start = useRef<string[]>([])
+  const dragCleanupRef = useRef<(() => void) | null>(null)
   const order = draft ?? ids
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.()
+    dragCleanupRef.current = null
+  }, [])
 
   const register = useCallback((id: string) => (el: HTMLElement | null) => {
     if (el) rows.current.set(id, el); else rows.current.delete(id)
@@ -52,12 +58,19 @@ export function useSortable(ids: string[], onCommit: (next: string[], prev: stri
       const next = [...others.slice(0, slot), id, ...others.slice(slot)]
       if (next.join() !== current.join()) { current = next; setDraft(next) }
     }
-    const end = (ev: PointerEvent) => {
-      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end)
+    const cleanup = () => {
+      removeEventListener('pointermove', move)
+      removeEventListener('pointerup', end)
+      removeEventListener('pointercancel', end)
       document.body.style.userSelect = ''
+      dragCleanupRef.current = null
+    }
+    const end = (ev: PointerEvent) => {
+      cleanup()
       // a browser-cancelled gesture never saves
       if (moved) finish(ev.type === 'pointerup', current); else { setActive(null); setMode(null) }
     }
+    dragCleanupRef.current = cleanup
     addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end)
   }, [ids, mode, finish])
 
@@ -89,5 +102,12 @@ export function useSortable(ids: string[], onCommit: (next: string[], prev: stri
     }
   }, [mode, active, ids, order, announce, labels, finish])
 
-  return { order, active, mode, register, onPointerDown, onKeyDown }
+  const onBlur = useCallback(() => {
+    if (mode === 'keyboard') {
+      announce(labels.cancelled)
+      finish(false)
+    }
+  }, [mode, announce, labels, finish])
+
+  return { order, active, mode, register, onPointerDown, onKeyDown, onBlur }
 }

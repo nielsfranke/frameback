@@ -97,7 +97,7 @@ export default function VideoComparisonSlider({
   return (
     <div
       ref={containerRef}
-      className="relative w-full overflow-hidden rounded-xl bg-muted/50 backdrop-blur-sm select-none"
+      className="relative w-full overflow-hidden rounded-xl bg-muted/50 backdrop-blur-sm select-none touch-none"
       style={{ aspectRatio: '16 / 9' }}
       onMouseDown={handleMouseDown}
       onTouchStart={handleTouchStart}

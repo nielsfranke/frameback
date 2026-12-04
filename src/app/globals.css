@@ -34,14 +34,14 @@
     --accent: 220 14% 89%;
     --accent-foreground: 211 100% 50%;
 
-    /* Success - Green (#34C759) */
-    --success: 145 63% 49%;
+    /* Success - Deep Green (WCAG AA >= 4.5:1 for text on card/visible and white on bg) */
+    --success: 148 68% 30%;
     --success-foreground: 0 0% 100%;
     --success-visible: 145 63% 95%;
 
-    /* Warning - Orange (#FF9500) */
-    --warning: 33 100% 50%;
-    --warning-foreground: 0 0% 13%;
+    /* Warning - Deep Amber (WCAG AA >= 4.5:1 for text on card/visible and white on bg) */
+    --warning: 28 92% 33%;
+    --warning-foreground: 0 0% 100%;
     --warning-visible: 33 100% 95%;
 
     /* Destructive - Red (#FF3B30) */
@@ -111,7 +111,7 @@
 
     /* Success - Bright Green (#30D158) */
     --success: 145 73% 52%;
-    --success-foreground: 0 0% 100%;
+    --success-foreground: 0 0% 9%;
     --success-visible: 145 73% 20%;
 
     /* Warning - Bright Orange (#FF9F0A) */

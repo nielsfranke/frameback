@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react'
+import { createContext, useContext, useEffect, useState, ReactNode, useCallback, useRef } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { apiFetch } from '@/lib/api-client'
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/lib/token-store'
@@ -40,6 +40,7 @@ interface AuthProviderProps {
 export function AuthProvider({ children, requireAuth = false }: AuthProviderProps) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
+  const bootstrappedRef = useRef(false)
   const router = useRouter()
   const pathname = usePathname()
 
@@ -91,7 +92,12 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
   }, [])
 
   const bootstrap = useCallback(async () => {
-    setLoading(true)
+    // Only show the full-screen loading gate on initial mount.
+    // Route transitions re-validate silently in the background so the admin tree,
+    // caches, scroll positions, and undo toasts stay mounted.
+    if (!bootstrappedRef.current) {
+      setLoading(true)
+    }
     const refreshToken = getRefreshToken()
     const hasAccess = getAccessToken()
 
@@ -100,6 +106,7 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
     }
 
     await checkAuth()
+    bootstrappedRef.current = true
   }, [checkAuth, refreshWithToken])
 
   useEffect(() => {

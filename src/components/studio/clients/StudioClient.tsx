@@ -12,6 +12,7 @@ import { apiDelete, apiFetch, apiPatch, apiPost } from '@/lib/api-client'
 import { useToast } from '../Toast'
 import { useStudioData } from '../StudioData'
 import { Menu } from '../Menu'
+import { ConfirmDialog } from '../ConfirmDialog'
 import { MoveDialog } from '../FolderDialogs'
 import { Row } from '../StudioOverview'
 import { clientColor, clientInitials } from './StudioClients'
@@ -40,6 +41,8 @@ export default function StudioClient({ id }: { id: string }) {
   const [name, setName] = useState('')
   /** contact being edited; id null = new contact */
   const [contact, setContact] = useState<{ id: string | null; name: string; email: string } | null>(null)
+  const [removingContact, setRemovingContact] = useState<Detail['contacts'][number] | null>(null)
+  const [deletingClient, setDeletingClient] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
@@ -50,7 +53,7 @@ export default function StudioClient({ id }: { id: string }) {
       setDetail(await r.json()); setFailed(false)
     } catch { setFailed(true) }
   }, [id])
-  useEffect(() => { void load(); void reloadOverview() }, [load, reloadOverview])
+  useEffect(() => { void load(); void reloadOverview({ ifStaleMs: 2000 }) }, [load, reloadOverview])
 
   const mine = useMemo(() => projects.filter((p) => p.client?.id === id), [projects, id])
   const years = useMemo(() => {
@@ -91,13 +94,13 @@ export default function StudioClient({ id }: { id: string }) {
       await load()
     } catch (e) { toast(serverMessage(e) ?? ts('actionFailed')) } finally { setBusy(false) }
   }
-  const removeContact = async (c: Detail['contacts'][number]) => {
-    if (!window.confirm(t('removeContactConfirm', { name: c.name }))) return
-    try { await apiDelete(`/api/clients/${id}/contacts/${c.id}`); toast(t('contactRemoved', { name: c.name })); await load() } catch { toast(ts('actionFailed')) }
+  const confirmRemoveContact = async (c: Detail['contacts'][number]) => {
+    try { await apiDelete(`/api/clients/${id}/contacts/${c.id}`); toast(t('contactRemoved', { name: c.name })); await load(); return true }
+    catch { toast(ts('actionFailed')); return false }
   }
-  const remove = async () => {
-    if (!window.confirm(t('deleteConfirm', { name: detail.name, n: mine.length }))) return
-    try { await apiDelete(`/api/clients/${id}`); void reloadOverview(); router.push('/admin/clients') } catch { toast(ts('actionFailed')) }
+  const confirmRemoveClient = async () => {
+    try { await apiDelete(`/api/clients/${id}`); void reloadOverview(); router.push('/admin/clients'); return true }
+    catch { toast(ts('actionFailed')); return false }
   }
 
   return (
@@ -119,7 +122,7 @@ export default function StudioClient({ id }: { id: string }) {
           <Menu label={t('clientActions')} trigger={<MoreHorizontal className="h-4 w-4" />} items={[
             { label: t('rename'), icon: <Pencil className="h-4 w-4" />, onSelect: () => { setName(detail.name); setRenaming(true) } },
             { label: t('addContact'), icon: <UserPlus className="h-4 w-4" />, onSelect: () => setContact({ id: null, name: '', email: '' }) },
-            { label: t('delete'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: remove },
+            { label: t('delete'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => setDeletingClient(true) },
           ]} />
         </div>
       </header>
@@ -130,7 +133,7 @@ export default function StudioClient({ id }: { id: string }) {
       ) : years.map(([y, list]) => (
         <div key={y} className="mb-4">
           {years.length > 1 && <div className="mb-1.5 text-xs font-semibold text-muted-foreground">{y}</div>}
-          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-elevation-sm">
+          <div role="list" className="overflow-hidden rounded-xl border border-border bg-card shadow-elevation-sm">
             {list.map((p) => <Row key={p.id} p={p} view={{ kind: 'all' }} onMove={setMoving} showClient={false} />)}
           </div>
         </div>
@@ -150,7 +153,7 @@ export default function StudioClient({ id }: { id: string }) {
               <div className="absolute right-1.5 top-1.5">
                 <Menu label={t('contactActions', { name: c.name })} trigger={<MoreHorizontal className="h-4 w-4" />} items={[
                   { label: t('editContact'), icon: <Pencil className="h-4 w-4" />, onSelect: () => setContact({ id: c.id, name: c.name, email: c.email ?? '' }) },
-                  { label: t('removeContact'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => void removeContact(c) },
+                  { label: t('removeContact'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => setRemovingContact(c) },
                 ]} />
               </div>
               <b className="block break-words text-sm">{c.name}</b>
@@ -196,6 +199,24 @@ export default function StudioClient({ id }: { id: string }) {
           </form>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={!!removingContact}
+        onOpenChange={(o) => { if (!o) setRemovingContact(null) }}
+        title={t('removeContact')}
+        description={removingContact ? t('removeContactConfirm', { name: removingContact.name }) : undefined}
+        confirmLabel={t('removeContact')}
+        destructive
+        onConfirm={() => removingContact ? confirmRemoveContact(removingContact) : false}
+      />
+      <ConfirmDialog
+        open={deletingClient}
+        onOpenChange={setDeletingClient}
+        title={t('delete')}
+        description={t('deleteConfirm', { name: detail.name, n: mine.length })}
+        confirmLabel={t('delete')}
+        destructive
+        onConfirm={confirmRemoveClient}
+      />
     </div>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { useFeatures } from '@/components/FeaturesProvider'
 import StudioClients from '@/components/studio/clients/StudioClients'
@@ -84,17 +84,20 @@ function ClientsPage() {
     }
   }, [searchQuery])
 
-  useEffect(() => {
-    loadCompanies()
-  }, [loadCompanies])
+  const initialLoadRef = useRef(true)
 
-  // Debounced search
+  // Load immediately on mount; debounce subsequent search query changes
   useEffect(() => {
+    if (initialLoadRef.current) {
+      initialLoadRef.current = false
+      void loadCompanies()
+      return
+    }
     const timer = setTimeout(() => {
-      loadCompanies()
+      void loadCompanies()
     }, 300)
     return () => clearTimeout(timer)
-  }, [searchQuery, loadCompanies])
+  }, [loadCompanies])
 
   async function handleAddCompany() {
     if (!newCompanyName.trim()) {

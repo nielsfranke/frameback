@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useId } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
@@ -28,18 +28,22 @@ interface VideoUploadProps {
   projectId: string
   videoName: string // Required video name for multi-video support
   onUploadComplete?: () => void // Callback when upload completes successfully
+  onUploadingChange?: (active: boolean) => void
   initialFile?: File | null // Pre-selected file from drag & drop
 }
 
-export default function VideoUpload({ projectId, videoName, onUploadComplete, initialFile }: VideoUploadProps) {
+export default function VideoUpload({ projectId, videoName, onUploadComplete, onUploadingChange, initialFile }: VideoUploadProps) {
   const t = useTranslations('videos')
   const tc = useTranslations('common')
   const router = useRouter()
+  const baseId = useId()
+  const versionLabelId = `${baseId}-versionLabel`
+  const fileFieldId = `${baseId}-file`
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<tus.Upload | null>(null)
   const videoIdRef = useRef<string | null>(null)
   const s3UploadKey = useRef<string | null>(null)
-  const { startUpload: startS3Upload, abortUpload: abortS3Upload } = useS3MultipartUpload()
+  const { startUpload: startS3Upload, abortUpload: abortS3Upload, pauseUpload: pauseS3Upload, resumeUpload: resumeS3Upload } = useS3MultipartUpload()
   const storageProvider = useStorageProvider()
 
   const [file, setFile] = useState<File | null>(initialFile || null)
@@ -56,6 +60,24 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, in
       setFile(initialFile)
     }
   }, [initialFile])
+
+  useEffect(() => {
+    onUploadingChange?.(uploading || paused)
+  }, [uploading, paused, onUploadingChange])
+
+  // Abort in-flight upload on unmount so closing a parent modal cannot leave orphan streams
+  useEffect(() => {
+    return () => {
+      if (uploadRef.current) {
+        try { uploadRef.current.abort(true) } catch {}
+        uploadRef.current = null
+      }
+      if (s3UploadKey.current) {
+        void abortS3Upload(s3UploadKey.current)
+        s3UploadKey.current = null
+      }
+    }
+  }, [abortS3Upload])
 
   // Warn before leaving page if upload is in progress
   useEffect(() => {
@@ -363,6 +385,17 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, in
   }
 
   function handlePauseResume() {
+    if (storageProvider === 's3') {
+      if (!s3UploadKey.current) return
+      if (paused) {
+        resumeS3Upload(s3UploadKey.current)
+        setPaused(false)
+      } else {
+        pauseS3Upload(s3UploadKey.current)
+        setPaused(true)
+      }
+      return
+    }
     if (!uploadRef.current) return
 
     if (paused) {
@@ -418,6 +451,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, in
   function handleDragLeave(e: React.DragEvent) {
     e.preventDefault()
     e.stopPropagation()
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return
     setIsDragging(false)
   }
 
@@ -458,9 +492,9 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, in
 
       {/* Version Label */}
       <div className="space-y-2">
-        <Label htmlFor="versionLabel">{t('versionLabel')}</Label>
+        <Label htmlFor={versionLabelId}>{t('versionLabel')}</Label>
         <Input
-          id="versionLabel"
+          id={versionLabelId}
           value={versionLabel}
           onChange={(e) => setVersionLabel(e.target.value)}
           placeholder={t('versionLabelPlaceholder')}
@@ -470,11 +504,11 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, in
 
       {/* File Selection */}
       <div className="space-y-2">
-        <Label htmlFor="file">{t('videoFile')}</Label>
+        <Label htmlFor={fileFieldId}>{t('videoFile')}</Label>
         <div className="flex items-center gap-2">
           <Input
             ref={fileInputRef}
-            id="file"
+            id={fileFieldId}
             type="file"
             accept="video/*"
             onChange={(e) => setFile(e.target.files?.[0] || null)}

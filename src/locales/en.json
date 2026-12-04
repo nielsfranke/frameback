@@ -706,6 +706,7 @@
     "revisionsLabel": "Revisions",
     "older": "older",
     "versionsCollapsed": "versions collapsed",
+    "olderVersionsCollapsed": "{count, plural, one {# older version collapsed} other {# older versions collapsed}}",
     "collapseOlder": "Collapse Older",
     "showAll": "Show All",
     "versionLabelChanged": "Version Label Changed",
@@ -2443,6 +2444,10 @@
     "linkExpiredBody": "This sign-in link is no longer valid. Please request a new one.",
     "requestNewLink": "Request a new link",
     "backToPortal": "Back to sign-in",
+    "signingInTitle": "Signing in…",
+    "signingInBody": "Signing you in…",
+    "signInFailedTitle": "Sign-in failed",
+    "signInFailedBody": "Something went wrong while signing you in. Please request a new link.",
     "sessionExpired": "Your session expired. Please sign in again.",
     "emailServiceUnavailable": "Email service is not configured. Please contact the administrator.",
     "email": {

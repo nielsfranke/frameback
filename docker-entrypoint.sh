@@ -20,8 +20,8 @@ echo ""
 
 RUNNING_UID=$(id -u)
 RUNNING_GID=$(id -g)
-PUID=${PUID:-911}
-PGID=${PGID:-911}
+PUID=${PUID:-1000}
+PGID=${PGID:-1000}
 
 echo "[INFO] User Configuration:"
 echo "  Container running as: UID=$RUNNING_UID GID=$RUNNING_GID"
@@ -36,12 +36,12 @@ if [ "$RUNNING_UID" = "$PUID" ] && [ "$RUNNING_GID" = "$PGID" ]; then
     echo "     (Detected docker-compose 'user:' directive or matching PUID/PGID)"
     echo ""
 
-    # Fix ownership of app files if needed (from build-time UID 911)
-    if [ "$RUNNING_UID" != "911" ]; then
+    # Fix ownership of app files if needed (from build-time UID 1000)
+    if [ "$RUNNING_UID" != "1000" ]; then
         echo "[SETUP] Fixing ownership of app files..."
-        # Only fix files still owned by build-time user (911)
+        # Only fix files still owned by build-time user (1000)
         # Don't touch mounted volumes!
-        find /app -maxdepth 2 \( -name '.next' -o -name 'public' -o -name 'node_modules' -o -name 'src' \) -user 911 \
+        find /app -maxdepth 2 \( -name '.next' -o -name 'public' -o -name 'node_modules' -o -name 'src' \) -user 1000 \
             -exec chown -R $RUNNING_UID:$RUNNING_GID {} + 2>/dev/null || true
         echo "[OK] File ownership updated"
         echo ""
@@ -59,7 +59,7 @@ elif [ "$RUNNING_UID" != "0" ]; then
 
     # Fix ownership if possible (may fail without root, that's ok)
     echo "[SETUP] Attempting to fix app file ownership..."
-    find /app -maxdepth 2 \( -name '.next' -o -name 'public' -o -name 'src' \) -user 911 \
+    find /app -maxdepth 2 \( -name '.next' -o -name 'public' -o -name 'src' \) -user 1000 \
         -exec chown -R $RUNNING_UID:$RUNNING_GID {} + 2>/dev/null || true
     echo "[OK] Ownership fix attempted (errors ignored)"
     echo ""
@@ -74,8 +74,8 @@ else
     echo ""
 
     # Get current app user IDs
-    CURRENT_UID=$(id -u app 2>/dev/null || echo "911")
-    CURRENT_GID=$(id -g app 2>/dev/null || echo "911")
+    CURRENT_UID=$(id -u app 2>/dev/null || echo "1000")
+    CURRENT_GID=$(id -g app 2>/dev/null || echo "1000")
 
     # Only remap if needed
     if [ "$CURRENT_UID" != "$PUID" ] || [ "$CURRENT_GID" != "$PGID" ]; then
@@ -133,9 +133,10 @@ wait_for_postgres() {
         if node -e "
             const { PrismaClient } = require('@prisma/client');
             const prisma = new PrismaClient();
+            const t = setTimeout(() => process.exit(1), 5000);
             prisma.\$connect()
-                .then(() => { console.log('Connected'); process.exit(0); })
-                .catch(() => { process.exit(1); });
+                .then(() => { clearTimeout(t); console.log('Connected'); process.exit(0); })
+                .catch(() => { clearTimeout(t); process.exit(1); });
         " 2>/dev/null; then
             echo "[OK] PostgreSQL is ready!"
             return 0
@@ -160,16 +161,18 @@ wait_for_redis() {
     while [ $attempt -lt $max_attempts ]; do
         if node -e "
             const Redis = require('ioredis');
+            const t = setTimeout(() => process.exit(1), 5000);
             const redis = new Redis({
                 host: process.env.REDIS_HOST || 'redis',
                 port: parseInt(process.env.REDIS_PORT || '6379'),
                 password: process.env.REDIS_PASSWORD || undefined,
+                connectTimeout: 5000,
                 maxRetriesPerRequest: 1,
                 retryStrategy: () => null
             });
             redis.ping()
-                .then(() => { redis.disconnect(); process.exit(0); })
-                .catch(() => { redis.disconnect(); process.exit(1); });
+                .then(() => { clearTimeout(t); redis.disconnect(); process.exit(0); })
+                .catch(() => { clearTimeout(t); redis.disconnect(); process.exit(1); });
         " 2>/dev/null; then
             echo "[OK] Redis is ready!"
             return 0
@@ -199,7 +202,7 @@ wait_for_app() {
     echo "  Checking: http://${APP_HOST}:${APP_PORT}/api/health"
 
     while [ $attempt -lt $max_attempts ]; do
-        if curl -s -f http://${APP_HOST}:${APP_PORT}/api/health > /dev/null 2>&1; then
+        if curl -s -f --connect-timeout 3 --max-time 5 http://${APP_HOST}:${APP_PORT}/api/health > /dev/null 2>&1; then
             echo "[OK] Application is ready!"
             return 0
         fi
@@ -230,11 +233,13 @@ if [ "$1" = "npm" ] && [ "$2" = "start" ]; then
     echo ""
     echo "[DB]  Running Prisma migrations..."
 
-    # Run migrations automatically
-    # - On first run: Creates all tables from scratch (initial_schema migration)
-    # - On updates: Applies only new migrations (e.g., when upgrading to v1.1, v1.2, etc.)
-    # - Idempotent: Safe to run multiple times, only applies pending migrations
-    if npx prisma migrate deploy; then
+    # Run migrations as the non-root app user (never as root) using the bundled CLI binary
+    if [ "$SKIP_SU_EXEC" = "true" ]; then
+        MIGRATE_CMD="./node_modules/.bin/prisma migrate deploy"
+    else
+        MIGRATE_CMD="su-exec app ./node_modules/.bin/prisma migrate deploy"
+    fi
+    if $MIGRATE_CMD; then
         echo "[OK] Database migrations completed"
     else
         echo "[ERROR] Database migration failed"

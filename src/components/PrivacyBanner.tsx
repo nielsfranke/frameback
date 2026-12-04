@@ -59,12 +59,12 @@ export default function PrivacyBanner({ customText, slug, shareToken }: PrivacyB
   const disclosureText = customText || t('defaultDisclosureText')
 
   return (
-    <div className="fixed bottom-0 inset-x-0 z-50 p-3 sm:p-4">
+    <div role="region" aria-label={t('title')} className="fixed bottom-0 inset-x-0 z-[60] p-3 sm:p-4">
       <div className="max-w-2xl mx-auto bg-card border border-border rounded-xl shadow-lg">
         <div className="px-4 py-3 sm:px-5 sm:py-4">
           {/* Header row */}
           <div className="flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
+            <ShieldCheck className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" aria-hidden="true" />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium">{t('title')}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
@@ -76,6 +76,7 @@ export default function PrivacyBanner({ customText, slug, shareToken }: PrivacyB
           {/* Expandable full text */}
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
             className="flex items-center gap-1 text-xs text-primary hover:underline mt-2 ml-8"
           >

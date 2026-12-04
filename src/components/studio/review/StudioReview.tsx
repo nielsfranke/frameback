@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useFormatter, useNow, useTranslations } from 'next-intl'
 import DOMPurify from 'isomorphic-dompurify'
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, Clock, CornerUpLeft, ImageIcon, Loader2, RotateCcw, Send, Upload } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, Clock, CornerUpLeft, ImageIcon, Loader2, RefreshCw, RotateCcw, Send, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import Player, { type Marker, type PlayerHandle } from '@/components/frameback-share/Player'
@@ -57,6 +57,7 @@ export default function StudioReview({ projectId }: { projectId: string }) {
   const player = useRef<PlayerHandle>(null)
 
   const [project, setProject] = useState<any>(null)
+  const [loadError, setLoadError] = useState(false)
   const [comments, setComments] = useState<C[]>([])
   const [unread, setUnread] = useState<Set<string>>(new Set())
   const [urls, setUrls] = useState<{ stream: string; poster: string | null } | null>(null)
@@ -69,25 +70,53 @@ export default function StudioReview({ projectId }: { projectId: string }) {
   const [time, setTime] = useState(0)
   const [busy, setBusy] = useState(false)
   const [picker, setPicker] = useState<'video' | 'version' | null>(null)
+  const pickerRef = useRef<HTMLDivElement>(null)
   const [sending, setSending] = useState<Group | null>(null)
   const [newVersion, setNewVersion] = useState<Group | null>(null)
   const [grabbing, setGrabbing] = useState(false)
   const [posterRev, setPosterRev] = useState(0)
 
   const loadProject = useCallback(async () => {
-    const r = await apiFetch(`/api/projects/${projectId}`)
-    if (r.status === 404) { router.push('/admin/projects'); return }
-    if (r.ok) setProject(await r.json())
+    try {
+      const r = await apiFetch(`/api/projects/${projectId}`)
+      if (r.status === 404) { router.push('/admin/projects'); return }
+      if (!r.ok) { setLoadError(true); return }
+      setProject(await r.json())
+      setLoadError(false)
+    } catch {
+      setLoadError(true)
+    }
   }, [projectId, router])
   const loadComments = useCallback(async () => {
-    const r = await apiFetch(`/api/comments?projectId=${projectId}`, { cache: 'no-store' })
-    if (r.ok) setComments(await r.json())
+    try {
+      const r = await apiFetch(`/api/comments?projectId=${projectId}`, { cache: 'no-store' })
+      if (r.ok) setComments(await r.json())
+    } catch { /* non-fatal; retried on next action */ }
   }, [projectId])
   const loadUnread = useCallback(async () => {
-    const r = await apiFetch(`/api/studio/projects/${projectId}/feedback`, { cache: 'no-store' })
-    if (r.ok) setUnread(new Set((await r.json()).unreadIds))
+    try {
+      const r = await apiFetch(`/api/studio/projects/${projectId}/feedback`, { cache: 'no-store' })
+      if (r.ok) setUnread(new Set((await r.json()).unreadIds))
+    } catch { /* non-fatal */ }
   }, [projectId])
   useEffect(() => { void loadProject(); void loadComments(); void loadUnread() }, [loadProject, loadComments, loadUnread])
+
+  // Close custom Video / Version pickers on outside click or Escape
+  useEffect(() => {
+    if (!picker) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) setPicker(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPicker(null)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [picker])
   useEffect(() => {
     if (!project?.videos?.some((v: AdminVideo) => v.status === 'PROCESSING' || v.status === 'UPLOADING')) return
     const iv = setInterval(() => void loadProject(), 5000)
@@ -118,12 +147,16 @@ export default function StudioReview({ projectId }: { projectId: string }) {
     setUrls(null)
     ;(async () => {
       const token = async (quality: string) => {
-        const r = await apiFetch(`/api/admin/video-token?videoId=${video.id}&projectId=${projectId}&quality=${quality}&sessionId=studio-review:${projectId}`, { cache: 'no-store' })
-        const d = r.ok ? await r.json() : null
-        return d?.token ? `/api/content/${d.token}` : null
+        try {
+          const r = await apiFetch(`/api/admin/video-token?videoId=${video.id}&projectId=${projectId}&quality=${quality}&sessionId=studio-review:${projectId}`, { cache: 'no-store' })
+          const d = r.ok ? await r.json() : null
+          return d?.token ? `/api/content/${d.token}` : null
+        } catch {
+          return null
+        }
       }
-      const stream = (await token('1080p')) ?? (await token('720p')) ?? ''
-      const poster = await token('thumbnail')
+      const [stream1080, poster] = await Promise.all([token('1080p'), token('thumbnail')])
+      const stream = stream1080 ?? (await token('720p')) ?? ''
       if (!cancelled) setUrls({ stream, poster })
     })()
     return () => { cancelled = true }
@@ -151,11 +184,16 @@ export default function StudioReview({ projectId }: { projectId: string }) {
       count: list.length,
       studio: !isClient(list[0]),
     }))
-  }, [threads])
+  }, [threads, t])
 
   // read state: a comment counts as seen after it was visible for a second
   const pendingSeen = useRef(new Set<string>())
   const flush = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => {
+    if (flush.current) clearTimeout(flush.current)
+    if (scrollTimer.current) clearTimeout(scrollTimer.current)
+  }, [])
   const markSeen = useCallback((ids: string[]) => {
     const fresh = ids.filter((id) => unread.has(id))
     if (!fresh.length) return
@@ -170,6 +208,14 @@ export default function StudioReview({ projectId }: { projectId: string }) {
   const listRef = useRef<HTMLDivElement>(null)
   const markSeenRef = useRef(markSeen)
   useEffect(() => { markSeenRef.current = markSeen }, [markSeen])
+  const [isDesktop, setIsDesktop] = useState(false)
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)')
+    const sync = () => setIsDesktop(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
   // stable key of what is rendered, so playback re-renders don't restart the observer
   const shownKey = shown.map((c) => [c.id, ...(c.replies ?? []).map((r) => r.id)].join('+')).join(',')
   useEffect(() => {
@@ -183,63 +229,84 @@ export default function StudioReview({ projectId }: { projectId: string }) {
         clearTimeout(timers.get(e.target))
         if (id && e.isIntersecting && e.intersectionRatio >= 0.6) timers.set(e.target, setTimeout(() => markSeenRef.current([id]), 1000))
       }
-    }, { root: window.matchMedia('(min-width: 1024px)').matches ? root : null, threshold: [0, 0.6, 1] })
+    }, { root: isDesktop ? root : null, threshold: [0, 0.6, 1] })
     root.querySelectorAll('[data-seen]').forEach((el) => io.observe(el))
     return () => { io.disconnect(); timers.forEach(clearTimeout) }
-  }, [shownKey])
+  }, [shownKey, isDesktop])
 
   const seek = (c: { id: string; seconds: number }) => {
     player.current?.seek(c.seconds); player.current?.pause(); setActive(c.id)
     if (!window.matchMedia('(min-width: 1024px)').matches) document.getElementById('fb-player')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
   const onMarker = (id: string) => {
+    const match = threads.find((c) => c.id === id)
+    if (match) {
+      player.current?.seek(match.seconds)
+      player.current?.pause()
+    }
     setActive(id)
     if (!shown.some((c) => c.id === id)) setFilter('all')
-    setTimeout(() => document.getElementById(`c-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50)
+    if (scrollTimer.current) clearTimeout(scrollTimer.current)
+    scrollTimer.current = setTimeout(() => document.getElementById(`c-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50)
   }
 
   // one resolve request per thread at a time; the UI follows what the server confirmed
   const [resolving, setResolving] = useState<Set<string>>(new Set())
+  const resolvingRef = useRef<Set<string>>(new Set())
   const setResolvedOnServer = async (id: string, resolved: boolean) => {
+    if (resolvingRef.current.has(id)) return false
+    resolvingRef.current.add(id)
     setResolving((s) => new Set(s).add(id))
     try {
       const r = await apiPost<{ resolvedAt: string | null }>(`/api/studio/comments/${id}/resolve`, { resolved })
       setComments((list) => list.map((x) => (x.id === id ? { ...x, resolvedAt: r.resolvedAt } : x)))
       return true
     } catch { toast(ts('actionFailed')); return false } finally {
+      resolvingRef.current.delete(id)
       setResolving((s) => { const n = new Set(s); n.delete(id); return n })
     }
   }
   const resolve = async (c: C, resolved: boolean) => {
-    if (resolving.has(c.id)) return
+    if (resolvingRef.current.has(c.id)) return
     if (!(await setResolvedOnServer(c.id, resolved))) return
     markSeen([c.id])
     toast(resolved ? t('markedDone') : t('reopened'), async () => { await setResolvedOnServer(c.id, !resolved) })
   }
 
   const post = async (body: Record<string, unknown>) => {
+    if (!video) return false
     setBusy(true)
     try {
-      await apiPost('/api/comments', { projectId, videoId: video!.id, videoVersion: video!.version, isInternal: true, ...body })
+      await apiPost('/api/comments', { projectId, videoId: video.id, videoVersion: video.version, isInternal: true, ...body })
       await loadComments()
       return true
     } catch { toast(ts('actionFailed')); return false } finally { setBusy(false) }
   }
   const sendReply = async (c: C) => {
-    if (!replyText.trim()) return
+    if (!replyText.trim() || !video) return
     if (await post({ parentId: c.id, timecode: c.timecode, content: replyText.trim() })) {
       setReplyTo(null); setReplyText(''); markSeen([c.id]); toast(t('replySent'))
     }
   }
   const sendComment = async () => {
-    if (!text.trim()) return
+    if (!text.trim() || !video) return
     const at = pinned ?? player.current?.currentTime() ?? 0
-    const forVideo = video!.id
+    const forVideo = video.id
     if (await post({ timecode: secondsToTimecode(at, fps), content: text.trim() })) {
       setDrafts((d) => ({ ...d, [forVideo]: '' })); setPinned(null); setFilter('all')
     }
   }
 
+  if (loadError && !project) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-sm text-muted-foreground">
+        <p>{ts('loadFailed')}</p>
+        <Button variant="outline" size="sm" onClick={() => { setLoadError(false); void loadProject() }}>
+          <RefreshCw className="mr-1.5 h-3.5 w-3.5" />{ts('retry')}
+        </Button>
+      </div>
+    )
+  }
   if (!project) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
   if (!group) return <div className="p-8 text-muted-foreground">{t('noVideos')} <Link className="text-primary underline" href={`/admin/projects/${projectId}`}>{t('back')}</Link></div>
 
@@ -309,14 +376,15 @@ export default function StudioReview({ projectId }: { projectId: string }) {
       <div className="flex min-w-0 flex-col lg:overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3 sm:px-5">
           <Link href={`/admin/projects/${projectId}`} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"><ChevronLeft className="h-4 w-4" />{project.title}</Link>
+          <div ref={pickerRef} className="contents">
           <div className="relative">
-            <button type="button" aria-expanded={picker === 'video'} onClick={() => setPicker(picker === 'video' ? null : 'video')} className="inline-flex h-9 max-w-[min(340px,calc(100vw-140px))] items-center gap-2 rounded-md border border-border bg-card px-2.5 font-semibold">
+            <button type="button" aria-haspopup="listbox" aria-expanded={picker === 'video'} onClick={() => setPicker(picker === 'video' ? null : 'video')} className="inline-flex h-9 max-w-[min(340px,calc(100vw-140px))] items-center gap-2 rounded-md border border-border bg-card px-2.5 font-semibold">
               <span className="tabular-nums text-muted-foreground">{groups.indexOf(group) + 1}.</span><span className="truncate">{group.name}</span><ChevronDown className="h-4 w-4 flex-none" />
             </button>
             {picker === 'video' && (
-              <div className="absolute left-0 top-full z-50 mt-1.5 w-[min(360px,calc(100vw-24px))] rounded-xl border border-border bg-card p-1.5 shadow-elevation-lg">
+              <div role="listbox" className="absolute left-0 top-full z-50 mt-1.5 max-h-[60vh] overflow-y-auto w-[min(360px,calc(100vw-24px))] rounded-xl border border-border bg-card p-1.5 shadow-elevation-lg">
                 {groups.map((g, i) => (
-                  <button key={g.groupId} type="button" onClick={() => go(g.groupId)} aria-current={g === group ? 'true' : undefined}
+                  <button key={g.groupId} type="button" role="option" aria-selected={g === group} onClick={() => go(g.groupId)} aria-current={g === group ? 'true' : undefined}
                     className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-accent aria-[current]:bg-accent">
                     <span className="w-5 text-sm font-semibold tabular-nums text-muted-foreground">{i + 1}.</span>
                     <span className="line-clamp-2 flex-1 text-sm font-semibold">{g.name}</span>
@@ -328,13 +396,13 @@ export default function StudioReview({ projectId }: { projectId: string }) {
           </div>
           {readyVersions.length > 0 && (
             <div className="relative">
-              <button type="button" aria-expanded={picker === 'version'} onClick={() => setPicker(picker === 'version' ? null : 'version')} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-sm">
+              <button type="button" aria-haspopup="listbox" aria-expanded={picker === 'version'} onClick={() => setPicker(picker === 'version' ? null : 'version')} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-sm">
                 v{video?.version}<span className={`text-xs font-semibold ${isOld ? 'text-muted-foreground' : 'text-success'}`}>· {isOld ? t('older') : t('current')}</span><ChevronDown className="h-4 w-4" />
               </button>
               {picker === 'version' && (
-                <div className="absolute left-0 top-full z-50 mt-1.5 min-w-[220px] rounded-xl border border-border bg-card p-1.5 shadow-elevation-lg">
+                <div role="listbox" className="absolute left-0 top-full z-50 mt-1.5 max-h-[60vh] overflow-y-auto min-w-[220px] rounded-xl border border-border bg-card p-1.5 shadow-elevation-lg">
                   {readyVersions.map((v) => (
-                    <button key={v.id} type="button" onClick={() => go(group.groupId, v.version)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-accent">
+                    <button key={v.id} type="button" role="option" aria-selected={v.id === video?.id} onClick={() => go(group.groupId, v.version)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-accent">
                       <b className="tabular-nums">v{v.version}</b>
                       <span className="text-xs text-muted-foreground">{v === group.current ? t('current') : ''}</span>
                       <span className="ml-auto text-xs tabular-nums text-muted-foreground">{comments.filter((c) => c.videoId === v.id && !c.parentId && !c.deleted).length} {t('commentsShort')}</span>
@@ -344,6 +412,7 @@ export default function StudioReview({ projectId }: { projectId: string }) {
               )}
             </div>
           )}
+          </div>
           <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
             <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => setNewVersion(group)}><Upload className="mr-1.5 h-4 w-4" />{tp('newVersion')}</Button>
             {!isOld && group.current && (group.state === 'draft' || group.state === 'changes') && (
@@ -398,15 +467,17 @@ export default function StudioReview({ projectId }: { projectId: string }) {
         <div ref={listRef} className="flex-1 px-4 py-3 lg:overflow-y-auto">
           {shown.length ? shown.map(renderThread) : <p className="px-2 py-8 text-center text-sm text-muted-foreground">{emptyText}</p>}
         </div>
-        <form className="sticky bottom-0 border-t border-border bg-card px-4 pb-4 pt-3" onSubmit={(e) => { e.preventDefault(); void sendComment() }}>
-          <label htmlFor="fb-studio-comment" className="mb-1 block text-xs text-muted-foreground">{t('composerLabel')}</label>
-          <Textarea id="fb-studio-comment" rows={2} value={text} readOnly={busy} onChange={(e) => setText(e.target.value)} placeholder={t('composerPlaceholder')}
-            onFocus={() => { player.current?.pause(); if (pinned === null) setPinned(player.current?.currentTime() ?? 0) }} />
-          <div className="mt-2 flex items-center justify-between">
-            <span className="inline-flex h-7 items-center gap-1 rounded-md bg-primary/10 px-2 text-xs font-semibold tabular-nums text-primary"><Clock className="h-3 w-3" />{t('at', { time: formatSeconds(pinned ?? time) })}</span>
-            <Button type="submit" size="sm" disabled={busy || !text.trim()}><Send className="mr-1.5 h-4 w-4" />{t('send')}</Button>
-          </div>
-        </form>
+        {video && (
+          <form className="sticky bottom-0 border-t border-border bg-card px-4 pb-4 pt-3" onSubmit={(e) => { e.preventDefault(); void sendComment() }}>
+            <label htmlFor="fb-studio-comment" className="mb-1 block text-xs text-muted-foreground">{t('composerLabel')}</label>
+            <Textarea id="fb-studio-comment" rows={2} value={text} readOnly={busy} onChange={(e) => setText(e.target.value)} placeholder={t('composerPlaceholder')}
+              onFocus={() => { player.current?.pause(); if (pinned === null) setPinned(player.current?.currentTime() ?? 0) }} />
+            <div className="mt-2 flex items-center justify-between">
+              <span className="inline-flex h-7 items-center gap-1 rounded-md bg-primary/10 px-2 text-xs font-semibold tabular-nums text-primary"><Clock className="h-3 w-3" />{t('at', { time: formatSeconds(pinned ?? time) })}</span>
+              <Button type="submit" size="sm" disabled={busy || !text.trim()}><Send className="mr-1.5 h-4 w-4" />{t('send')}</Button>
+            </div>
+          </form>
+        )}
       </aside>
 
       <SendForReviewDialog group={sending} smtpConfigured={!!project.smtpConfigured} onOpenChange={(o) => { if (!o) setSending(null) }} onDone={() => { void loadProject(); void reloadOverview() }} />

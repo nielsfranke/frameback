@@ -1,3 +1,5 @@
+'use client'
+
 import * as React from 'react'
 import { Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -6,15 +8,19 @@ import { Button } from './button'
 export interface PasswordInputProps
   extends React.InputHTMLAttributes<HTMLInputElement> {
   showToggle?: boolean
+  showLabel?: string
+  hideLabel?: string
 }
 
 const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
-  ({ className, showToggle = true, ...props }, ref) => {
+  ({ className, showToggle = true, showLabel = 'Show password', hideLabel = 'Hide password', ...props }, ref) => {
     const [showPassword, setShowPassword] = React.useState(false)
 
     const handleToggle = () => {
       setShowPassword(!showPassword)
     }
+
+    const toggleLabel = showPassword ? hideLabel : showLabel
 
     return (
       <div className="relative w-full">
@@ -36,13 +42,14 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
               size="sm"
               onClick={handleToggle}
               className="h-7 w-7 p-0"
-              tabIndex={-1}
-              title={showPassword ? 'Hide password' : 'Show password'}
+              aria-pressed={showPassword}
+              aria-label={toggleLabel}
+              title={toggleLabel}
             >
               {showPassword ? (
-                <EyeOff className="h-4 w-4" />
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
               ) : (
-                <Eye className="h-4 w-4" />
+                <Eye className="h-4 w-4" aria-hidden="true" />
               )}
             </Button>
           </div>

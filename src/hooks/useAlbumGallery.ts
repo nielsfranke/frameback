@@ -185,7 +185,10 @@ export function useAlbumGallery({ projectId, shareToken, onAlbumCount, scrollRoo
     triggerDownload(`${buildPhotoUrl(photoId, 'full')}&download=true`)
   }, [buildPhotoUrl])
 
+  const downloadingRef = useRef(false)
   const downloadZip = useCallback(async (scope: PhotoZipScope) => {
+    if (downloadingRef.current) return
+    downloadingRef.current = true
     setDownloading(true)
     try {
       const body =
@@ -206,6 +209,7 @@ export function useAlbumGallery({ projectId, shareToken, onAlbumCount, scrollRoo
     } catch (error) {
       logError('Error downloading photos:', error)
     } finally {
+      downloadingRef.current = false
       setDownloading(false)
     }
   }, [projectId, doFetch, selectedAlbum, selectedIds])

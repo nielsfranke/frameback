@@ -72,9 +72,9 @@ export default function PhotoLightbox({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-      else if (e.key === 'ArrowLeft') goPrev()
-      else if (e.key === 'ArrowRight') goNext()
+      if (e.key === 'Escape') { e.preventDefault(); onClose() }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); goPrev() }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); goNext() }
       else if (e.key === 'Tab' && dialogRef.current) {
         // Keep Tab inside the dialog
         const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>('button'))

@@ -1,11 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useFormatter, useNow, useTranslations } from 'next-intl'
 import {
-  AlertTriangle, Archive, BarChart3, Check, CheckCheck, ChevronDown, CircleCheck, RotateCcw, ChevronUp, Clock, Download, GripVertical, Images, Loader2,
+  AlertTriangle, Archive, ArchiveRestore, BarChart3, Check, CheckCheck, ChevronDown, CircleCheck, RotateCcw, ChevronUp, Clock, Download, GripVertical, Images, Loader2,
   MessageSquare, MoreHorizontal, Pencil, Send, Settings, Trash2, Undo2, Upload, Video,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -20,6 +20,7 @@ import { useToast } from '../Toast'
 import { useStudioData } from '../StudioData'
 import { useStudioActions } from '../useStudioActions'
 import { ApproveProjectDialog } from '../ApproveProjectDialog'
+import { ConfirmDialog, PromptDialog } from '../ConfirmDialog'
 import { folderPath, viewHref } from '../views'
 import { buildGroups, openThreads, unreadIn, type AdminComment, type AdminVideo, type Group } from './groups'
 import { useSortable } from './useSortable'
@@ -42,8 +43,12 @@ export default function StudioProjectPage({ id }: { id: string }) {
   const router = useRouter()
   const toast = useToast()
   const { reload: reloadOverview, projects: overview, folders } = useStudioData()
-  const { archive, setCompleted } = useStudioActions()
+  const { archive, restore, setCompleted } = useStudioActions()
   const [approving, setApproving] = useState(false)
+  const [deletingGroup, setDeletingGroup] = useState<Group | null>(null)
+  const [deletingProject, setDeletingProject] = useState(false)
+  const [photosOpen, setPhotosOpen] = useState(false)
+  const [uploadsOpen, setUploadsOpen] = useState(false)
 
   const [project, setProject] = useState<any>(null)
   const [loading, setLoading] = useState(true)
@@ -93,12 +98,6 @@ export default function StudioProjectPage({ id }: { id: string }) {
     window.addEventListener('commentDeleted', h)
     return () => { window.removeEventListener('videoApprovalChanged', h); window.removeEventListener('commentDeleted', h) }
   }, [refresh])
-  // poll while something is processing
-  useEffect(() => {
-    if (!project?.videos?.some((v: AdminVideo) => v.status === 'PROCESSING' || v.status === 'UPLOADING')) return
-    const iv = setInterval(() => void fetchProject(), 5000)
-    return () => clearInterval(iv)
-  }, [project?.videos, fetchProject])
   useEffect(() => {
     if (!project?.slug) return
     apiFetch(`/api/share/url?slug=${project.slug}`).then((r) => (r.ok ? r.json() : null)).then((d) => d && setShareUrl(d.shareUrl)).catch(() => {})
@@ -107,23 +106,37 @@ export default function StudioProjectPage({ id }: { id: string }) {
   const groups = useMemo(() => buildGroups((project?.videos ?? []) as AdminVideo[]), [project?.videos])
   const comments = (project?.comments ?? []) as AdminComment[]
 
+  // Stable key so 5s polling does not re-mint thumbnail tokens unless a thumbnail actually changed
+  const thumbKey = useMemo(
+    () => groups
+      .map((g) => {
+        const v = [g.current, ...g.versions].find((x) => x?.thumbnailPath)
+        return v ? `${g.groupId}\t${v.id}\t${v.thumbnailPath}` : ''
+      })
+      .filter(Boolean)
+      .join('\n'),
+    [groups],
+  )
+
   // one thumbnail per group (current version, else newest with a thumbnail)
   useEffect(() => {
     let cancelled = false
+    const targets = thumbKey ? thumbKey.split('\n').map((line) => {
+      const [groupId, videoId] = line.split('\t')
+      return { groupId, videoId }
+    }) : []
     ;(async () => {
-      const entries = await Promise.all(groups.map(async (g) => {
-        const v = [g.current, ...g.versions].find((x) => x?.thumbnailPath)
-        if (!v) return null
+      const entries = await Promise.all(targets.map(async ({ groupId, videoId }) => {
         try {
-          const r = await apiFetch(`/api/admin/video-token?videoId=${v.id}&projectId=${id}&quality=thumbnail&sessionId=${sessionId}`, { cache: 'no-store' })
+          const r = await apiFetch(`/api/admin/video-token?videoId=${videoId}&projectId=${id}&quality=thumbnail&sessionId=${sessionId}`, { cache: 'no-store' })
           const d = r.ok ? await r.json() : null
-          return d?.token ? ([g.groupId, `/api/content/${d.token}`] as const) : null
+          return d?.token ? ([groupId, `/api/content/${d.token}`] as const) : null
         } catch { return null }
       }))
       if (!cancelled) setThumbs(Object.fromEntries(entries.filter(Boolean) as Array<readonly [string, string]>))
     })()
     return () => { cancelled = true }
-  }, [groups, id, sessionId])
+  }, [thumbKey, id, sessionId])
 
   const saveOrder = useCallback(async (groupIds: string[]) => {
     const res = await apiFetch(`/api/projects/${id}/video-order`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupIds }) })
@@ -139,12 +152,16 @@ export default function StudioProjectPage({ id }: { id: string }) {
 
   // one order write at a time: sorting is locked until the server has answered
   const [savingOrder, setSavingOrder] = useState(false)
+  const savingOrderRef = useRef(false)
   const sortable = useSortable(
     groups.map((g) => g.groupId),
     async (next, prev) => {
+      if (savingOrderRef.current) return
       applyOrder(next) // optimistic
+      savingOrderRef.current = true
       setSavingOrder(true)
       const r = await saveOrder(next)
+      savingOrderRef.current = false
       setSavingOrder(false)
       if (r !== 'ok') {
         applyOrder(prev)
@@ -153,8 +170,11 @@ export default function StudioProjectPage({ id }: { id: string }) {
         return
       }
       toast(t('orderSaved'), async () => {
+        if (savingOrderRef.current) return
+        savingOrderRef.current = true
         setSavingOrder(true)
         const u = await saveOrder(prev)
+        savingOrderRef.current = false
         setSavingOrder(false)
         if (u === 'ok') { applyOrder(prev); toast(ts('undone')) } else { toast(ts('actionFailed')); void fetchProject() }
       })
@@ -169,6 +189,14 @@ export default function StudioProjectPage({ id }: { id: string }) {
   )
   const ordered = sortable.order.map((gid) => groups.find((g) => g.groupId === gid)).filter(Boolean) as Group[]
 
+  // pause 5s polling while reordering so poll responses never overwrite optimistic order
+  useEffect(() => {
+    if (savingOrder || sortable.active) return
+    if (!project?.videos?.some((v: AdminVideo) => v.status === 'PROCESSING' || v.status === 'UPLOADING')) return
+    const iv = setInterval(() => void fetchProject(), 5000)
+    return () => clearInterval(iv)
+  }, [project?.videos, fetchProject, savingOrder, sortable.active])
+
   if (loading) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
   if (!project) return <div className="p-8 text-muted-foreground">{t('notFound')}</div>
 
@@ -181,16 +209,18 @@ export default function StudioProjectPage({ id }: { id: string }) {
     unread: unread.size,
   }
   const clientLabel = project.clientCompany?.name || project.companyName || null
-  const completed = !!overview.find((p) => p.id === id)?.completed
+  const archived = project.status === 'ARCHIVED'
+  const completed = project.completedAt != null || (project.completedAt === undefined && !!overview.find((p) => p.id === id)?.completed)
 
-  const deleteGroup = async (g: Group) => {
-    if (!window.confirm(t('deleteVideoConfirm', { name: g.name }))) return
+  const confirmDeleteGroup = async (g: Group) => {
     let removed = 0
     try {
       for (const v of g.versions) { await apiDelete(`/api/videos/${v.id}`); removed++ }
       toast(t('videoDeleted'))
+      return true
     } catch {
       toast(removed ? t('deletePartial', { done: removed, total: g.versions.length }) : ts('actionFailed'))
+      return false
     } finally {
       void refresh()
     }
@@ -207,11 +237,9 @@ export default function StudioProjectPage({ id }: { id: string }) {
       if (d?.url) window.location.href = d.url; else toast(ts('actionFailed'))
     } catch { toast(ts('actionFailed')) }
   }
-  const deleteProject = async () => {
-    const typed = window.prompt(t('deleteProjectPrompt', { title: project.title }))
-    if (typed === null) return
-    if (typed.trim() !== project.title.trim()) { toast(t('deleteProjectMismatch')); return }
-    try { await apiDelete(`/api/projects/${project.id}`); await reloadOverview(); router.push('/admin/projects') } catch { toast(ts('actionFailed')) }
+  const confirmDeleteProject = async (typed: string) => {
+    if (typed.trim() !== project.title.trim()) { toast(t('deleteProjectMismatch')); return false }
+    try { await apiDelete(`/api/projects/${project.id}`); await reloadOverview(); router.push('/admin/projects'); return true } catch { toast(ts('actionFailed')); return false }
   }
 
   return (
@@ -227,7 +255,8 @@ export default function StudioProjectPage({ id }: { id: string }) {
         <div className="min-w-0">
           <h1 className="text-2xl font-bold leading-tight tracking-tight [text-wrap:balance]">{project.title}</h1>
           <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
-            {completed && <span className="inline-flex items-center gap-1 font-semibold text-success"><CircleCheck className="h-3.5 w-3.5" />{ts('doneBadge')}</span>}
+            {archived && <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 text-xs font-semibold text-foreground">{ts('archivedBadge')}</span>}
+            {completed && !archived && <span className="inline-flex items-center gap-1 font-semibold text-success"><CircleCheck className="h-3.5 w-3.5" />{ts('doneBadge')}</span>}
             {clientLabel && <b className="font-semibold text-foreground">{clientLabel}</b>}
             <span>{project.authMode === 'NONE' ? t('accessOpen') : t('accessProtected')}</span>
             <Link href={`/admin/projects/${id}/settings`} className="hover:text-foreground hover:underline" title={project.reviewFlow ? tr('projectSettingOn') : tr('projectSettingOff')}>{project.reviewFlow ? tr('accessOn') : tr('accessOff')}</Link>
@@ -252,14 +281,16 @@ export default function StudioProjectPage({ id }: { id: string }) {
             items={[
               { label: t('settings'), icon: <Settings className="h-4 w-4" />, onSelect: () => router.push(`/admin/projects/${id}/settings`) },
               { label: t('analytics'), icon: <BarChart3 className="h-4 w-4" />, onSelect: () => router.push(`/admin/projects/${id}/analytics`) },
-              ...(summary.total > summary.approved && project.status !== 'ARCHIVED'
+              ...(summary.total > summary.approved && !archived
                 ? [{ label: ts('approveProject'), icon: <CheckCheck className="h-4 w-4" />, separatorBefore: true, onSelect: () => setApproving(true) }]
                 : []),
-              ...(project.status === 'ARCHIVED' ? [] : [completed
-                ? { label: ts('reopen'), icon: <RotateCcw className="h-4 w-4" />, separatorBefore: summary.total <= summary.approved, onSelect: () => void setCompleted([id], false) }
-                : { label: ts('complete'), icon: <CircleCheck className="h-4 w-4" />, separatorBefore: summary.total <= summary.approved, onSelect: () => void setCompleted([id], true) }]),
-              { label: ts('archiveAction'), icon: <Archive className="h-4 w-4" />, onSelect: async () => { await archive([id]); void fetchProject() } },
-              { label: t('deleteProject'), icon: <Trash2 className="h-4 w-4" />, danger: true, onSelect: deleteProject },
+              ...(archived ? [] : [completed
+                ? { label: ts('reopen'), icon: <RotateCcw className="h-4 w-4" />, separatorBefore: summary.total <= summary.approved, onSelect: async () => { if (await setCompleted([id], false)) void fetchProject() } }
+                : { label: ts('complete'), icon: <CircleCheck className="h-4 w-4" />, separatorBefore: summary.total <= summary.approved, onSelect: async () => { if (await setCompleted([id], true)) void fetchProject() } }]),
+              archived
+                ? { label: ts('restore'), icon: <ArchiveRestore className="h-4 w-4" />, separatorBefore: true, onSelect: async () => { await restore([id]); void fetchProject() } }
+                : { label: ts('archiveAction'), icon: <Archive className="h-4 w-4" />, onSelect: async () => { await archive([id]); void fetchProject() } },
+              { label: t('deleteProject'), icon: <Trash2 className="h-4 w-4" />, danger: true, onSelect: () => setDeletingProject(true) },
             ]}
           />
         </div>
@@ -293,7 +324,7 @@ export default function StudioProjectPage({ id }: { id: string }) {
                     key={g.groupId}
                     ref={sortable.register(g.groupId)}
                     onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropRow(g.groupId) } }}
-                    onDragLeave={() => setDropRow((d) => (d === g.groupId ? null : d))}
+                    onDragLeave={(e) => { if (e.currentTarget.contains(e.relatedTarget as Node)) return; setDropRow((d) => (d === g.groupId ? null : d)) }}
                     onDrop={(e) => {
                       const f = e.dataTransfer.files?.[0]
                       setDropRow(null)
@@ -308,6 +339,7 @@ export default function StudioProjectPage({ id }: { id: string }) {
                         type="button"
                         onPointerDown={savingOrder ? undefined : sortable.onPointerDown(g.groupId)}
                         onKeyDown={savingOrder ? undefined : sortable.onKeyDown(g.groupId)}
+                        onBlur={sortable.onBlur}
                         aria-disabled={savingOrder}
                         aria-label={t('dndHandle', { pos: i + 1, name: g.name })}
                         aria-describedby="fb-dnd-help"
@@ -354,7 +386,7 @@ export default function StudioProjectPage({ id }: { id: string }) {
                             { label: t('rename'), icon: <Pencil className="h-4 w-4" />, onSelect: () => setRenaming(g) },
                             { label: t('versionsAndFiles'), icon: expanded === g.groupId ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />, onSelect: () => setExpanded((x) => (x === g.groupId ? null : g.groupId)) },
                             ...(cur ? [{ label: t('downloadOriginal'), icon: <Download className="h-4 w-4" />, onSelect: () => downloadOriginal(g) }] : []),
-                            { label: t('deleteVideo'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => deleteGroup(g) },
+                            { label: t('deleteVideo'), icon: <Trash2 className="h-4 w-4" />, danger: true, separatorBefore: true, onSelect: () => setDeletingGroup(g) },
                           ]}
                         />
                       </div>
@@ -381,14 +413,32 @@ export default function StudioProjectPage({ id }: { id: string }) {
             <span><b className="font-semibold text-foreground">{t('addVideos')}</b> <span className="hidden sm:inline">– {t('addVideosHint')}</span></span>
           </button>
 
-          <details className="mt-6 rounded-xl border border-border bg-card">
-            <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 text-sm font-semibold"><Images className="h-4 w-4" />{t('photos')}<ChevronDown className="ml-auto h-4 w-4 text-muted-foreground" /></summary>
-            <div className="border-t border-border p-3"><PhotoAlbumsBlock projectId={id} sortMode="date" onCountsChange={() => {}} /></div>
+          <details
+            className="group mt-6 rounded-xl border border-border bg-card"
+            onToggle={(e) => setPhotosOpen(e.currentTarget.open)}
+          >
+            <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 text-sm font-semibold">
+              <Images className="h-4 w-4" />{t('photos')}
+              <ChevronDown className="ml-auto h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            {photosOpen && (
+              <div className="border-t border-border p-3"><PhotoAlbumsBlock projectId={id} sortMode="date" onCountsChange={() => {}} /></div>
+            )}
           </details>
-          <details className="mt-3 rounded-xl border border-border bg-card">
-            <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 text-sm font-semibold"><Download className="h-4 w-4" />{t('clientUploads')}<ChevronDown className="ml-auto h-4 w-4 text-muted-foreground" /></summary>
-            <div className="border-t border-border p-3"><ProjectUploadsBlock projectId={id} onCountChange={() => {}} /></div>
-          </details>
+          {project.allowReverseShare && (
+            <details
+              className="group mt-3 rounded-xl border border-border bg-card"
+              onToggle={(e) => setUploadsOpen(e.currentTarget.open)}
+            >
+              <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 text-sm font-semibold">
+                <Download className="h-4 w-4" />{t('clientUploads')}
+                <ChevronDown className="ml-auto h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" />
+              </summary>
+              {uploadsOpen && (
+                <div className="border-t border-border p-3"><ProjectUploadsBlock projectId={id} onCountChange={() => {}} /></div>
+              )}
+            </details>
+          )}
         </section>
 
         <aside aria-labelledby="fb-activity" className="lg:sticky lg:top-5">
@@ -422,6 +472,24 @@ export default function StudioProjectPage({ id }: { id: string }) {
       <SendForReviewDialog group={sending} smtpConfigured={!!project.smtpConfigured} onOpenChange={(o) => { if (!o) setSending(null) }} onDone={() => void refresh()} />
       <NewVersionDialog projectId={id} group={newVersion?.group ?? null} file={newVersion?.file} onOpenChange={(o) => { if (!o) setNewVersion(null) }} onUploaded={() => void refresh()} />
       <RenameVideoDialog group={renaming} onOpenChange={(o) => { if (!o) setRenaming(null) }} onDone={() => void refresh()} />
+      <ConfirmDialog
+        open={!!deletingGroup}
+        onOpenChange={(o) => { if (!o) setDeletingGroup(null) }}
+        title={t('deleteVideo')}
+        description={deletingGroup ? t('deleteVideoConfirm', { name: deletingGroup.name }) : undefined}
+        confirmLabel={t('deleteVideo')}
+        destructive
+        onConfirm={() => deletingGroup ? confirmDeleteGroup(deletingGroup) : false}
+      />
+      <PromptDialog
+        open={deletingProject}
+        onOpenChange={setDeletingProject}
+        title={t('deleteProject')}
+        description={t('deleteProjectPrompt', { title: project.title })}
+        placeholder={project.title}
+        confirmLabel={t('deleteProject')}
+        onSubmit={confirmDeleteProject}
+      />
     </div>
   )
 }

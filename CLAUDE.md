@@ -10,4 +10,5 @@
   - `npm run lint`
   - `npx vitest run tests/unit`
   - `SKIP_ENV_VALIDATION=1 npm run build`
+- **Live Deploy (DeskMini):** Build `docker build -t vitransfer-next:<sha> .`, back up DB (`docker exec frameback-postgres-1 sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > ~/frameback/dumps/pre-<sha>-<ts>.dump`) and `~/frameback/.env`, set `FRAMEBACK_IMAGE` there, then in `deploy/prod`: `docker compose -p frameback --env-file ~/frameback/.env up -d`. Migrations run on app start. The Dockerfile runs `npm audit --audit-level=high --omit=dev` and fails the build on new advisories; check the build log, not just the exit of a wrapper. Never run `npm audit fix --omit=dev` locally without a following `npm ci` (it prunes dev packages).
 - **Next.js 16 Notes:** Read `node_modules/next/dist/docs/` before changing Next.js conventions. `src/instrumentation.ts` must not export `runtime` and must dynamically import Node-only modules inside `if (process.env.NEXT_RUNTIME === 'nodejs')`.

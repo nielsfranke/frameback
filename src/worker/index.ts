@@ -13,6 +13,7 @@ import { processClientNotifications } from './client-notifications'
 import { processExternalNotificationJob } from './external-notifications/processExternalNotificationJob'
 import { createCleanPreviewWorker } from './clean-preview-processor'
 import { processDueDateReminders } from './due-date-reminders'
+import { scheduleNotificationChecks } from './notification-schedule'
 import { cleanupOldTempFiles, ensureTempDir } from './cleanup'
 import { runPreviewThumbnailBackfill } from './backfill'
 import { logError, logMessage } from '../lib/logging'
@@ -172,7 +173,7 @@ async function main() {
 
   logMessage('[WORKER] Photo processing worker started')
 
-  // Create notification processing queue with repeatable job
+  // Create notification processing queue with job scheduler
   logMessage('Setting up notification processing...')
   const notificationQueue = new Queue('notification-processing', {
     connection: getRedisForQueue(),
@@ -181,19 +182,8 @@ async function main() {
     logError('[WORKER ERROR] Notification queue error', err)
   })
 
-  // Add repeatable job to check notification schedules every minute
-  await notificationQueue.add(
-    'process-notifications',
-    {},
-    {
-      repeat: {
-        pattern: '* * * * *',
-      },
-      jobId: 'notification-processor',
-      removeOnComplete: { count: 5 },
-      removeOnFail: { count: 10 },
-    }
-  )
+  // Check notification schedules every minute
+  await scheduleNotificationChecks(notificationQueue)
 
   // Create worker to process notification jobs
   const notificationWorker = new Worker(

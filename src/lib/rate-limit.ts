@@ -302,6 +302,10 @@ export async function getRateLimitedEntries(): Promise<Array<{
  * @returns Number of keys deleted (0 if key not found, 1 if deleted)
  */
 export async function clearRateLimitByKey(key: string): Promise<number> {
+  if (!key || typeof key !== 'string' || !key.startsWith('ratelimit:')) {
+    logWarn(`Rejected attempt to clear non-ratelimit Redis key: ${String(key).slice(0, 64)}`)
+    return -1
+  }
   try {
     const redis = getRedis()
     const deleted = await redis.del(key)

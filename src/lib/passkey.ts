@@ -205,56 +205,22 @@ export async function verifyPasskeyRegistration(
 }
 
 export async function generatePasskeyAuthenticationOptions(
-  email?: string
-): Promise<{ options: PublicKeyCredentialRequestOptionsJSON; sessionId?: string }> {
+  _email?: string
+): Promise<{ options: PublicKeyCredentialRequestOptionsJSON; sessionId: string }> {
   const { rpID } = await getWebAuthnConfig()
 
-  let user
-  let challengeKey: string
-  let sessionId: string | undefined
-
-  if (email) {
-
-    user = await prisma.user.findUnique({
-      where: { email },
-      select: {
-        id: true,
-        passkeys: {
-          select: {
-            credentialID: true,
-            transports: true,
-          },
-        },
-      },
-    })
-
-    if (user && user.passkeys.length > 0) {
-      challengeKey = user.id
-    } else {
-      // SECURITY: Unknown user / no passkeys must be indistinguishable from a known user.
-      user = null
-      sessionId = `usernameless:${Date.now()}:${crypto.randomUUID()}`
-      challengeKey = sessionId
-    }
-  } else {
-    sessionId = `usernameless:${Date.now()}:${crypto.randomUUID()}`
-    challengeKey = sessionId
-  }
+  // SECURITY: Always use a fresh per-request sessionId and uniform discoverable
+  // credentials (allowCredentials: []) so unknown vs. registered emails are
+  // indistinguishable AND unauthenticated callers cannot overwrite an active user challenge.
+  const sessionId = `usernameless:${Date.now()}:${crypto.randomUUID()}`
 
   const options = await generateAuthenticationOptions({
     rpID,
-    allowCredentials: user
-      ? user.passkeys.map((passkey) => ({
-          id: isoBase64URL.fromBuffer(passkey.credentialID),
-          type: 'public-key' as const,
-          transports: passkey.transports as AuthenticatorTransport[],
-        }))
-      : [],
-
+    allowCredentials: [],
     userVerification: 'preferred',
   })
 
-  await storeChallenge(challengeKey, options.challenge, 'auth')
+  await storeChallenge(sessionId, options.challenge, 'auth')
 
   return {
     options,
@@ -427,7 +393,7 @@ export async function deletePasskey(
   userId: string,
   credentialId: string,
   adminOverride = false
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; ownerUserId?: string; error?: string }> {
   try {
     // Verify ownership
     const credential = await prisma.passkeyCredential.findUnique({
@@ -474,7 +440,7 @@ export async function deletePasskey(
       },
     })
 
-    return { success: true }
+    return { success: true, ownerUserId: credential.userId }
   } catch (error) {
     logError('[PASSKEY] Delete error:', error)
     return {

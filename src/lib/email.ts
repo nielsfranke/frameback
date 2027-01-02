@@ -101,13 +101,23 @@ export function getEmailBrand(accentColor?: string | null): EmailBrandColors {
 
 /**
  * Process button syntax in template content
- * Converts {{BUTTON:Label:URL}} to styled HTML buttons
- * Uses table-based layout for Outlook compatibility
+ * Converts {{BUTTON:Label:URL}} or {{BUTTON:Label:{{URL_PLACEHOLDER}}}} to styled HTML buttons.
+ * Runs BEFORE user placeholder substitution so untrusted content cannot inject buttons.
+ * Uses table-based layout for Outlook compatibility.
  */
-export function processButtonSyntax(content: string, brand: EmailBrandColors): string {
-  return content.replace(/\{\{BUTTON:([^:}]+):([^}]+)\}\}/g, (_, label, url) => {
+export function processButtonSyntax(
+  content: string,
+  brand: EmailBrandColors,
+  safeValues?: Record<string, string>
+): string {
+  return content.replace(/\{\{BUTTON:([^:}]+):((?:\{\{[A-Z0-9_]+\}\})|[^}]+)\}\}/g, (_, label, rawUrl) => {
+    const trimmedUrl = rawUrl.trim()
+    const resolvedUrl =
+      safeValues && trimmedUrl.startsWith('{{') && trimmedUrl.endsWith('}}')
+        ? (safeValues[trimmedUrl] ?? '')
+        : trimmedUrl
     return renderEmailButton({
-      href: url.trim(),
+      href: sanitizeUrlValue(resolvedUrl),
       label: label.trim(),
       brand,
     })
@@ -213,7 +223,9 @@ export function processEmailClasses(content: string, brand: EmailBrandColors): s
 }
 
 /**
- * Process custom template content with placeholder values and styling
+ * Process custom template content with placeholder values and styling.
+ * Processes template structure ({{LOGO}}, {{BUTTON:...}}, email classes) BEFORE
+ * substituting user-supplied placeholder values to prevent HTML/button injection.
  */
 export function processTemplateContent(
   content: string,
@@ -223,17 +235,19 @@ export function processTemplateContent(
 ): string {
   const safeValues = sanitizePlaceholderValues(values)
 
-  let processed = replacePlaceholders(content, safeValues)
-  
+  let processed = content
+
   if (logoUrl) {
-    const logoHtml = `<img src="${logoUrl}" alt="Logo" height="44" style="display:inline-block; border:0; outline:none; text-decoration:none; height:44px; width:auto; max-width:200px; vertical-align:middle;" />`
+    const safeLogoUrl = sanitizeUrlValue(logoUrl)
+    const logoHtml = `<img src="${escapeHtml(safeLogoUrl)}" alt="Logo" height="44" style="display:inline-block; border:0; outline:none; text-decoration:none; height:44px; width:auto; max-width:200px; vertical-align:middle;" />`
     processed = processed.replace(/\{\{LOGO\}\}/g, logoHtml)
   } else {
     processed = processed.replace(/\{\{LOGO\}\}/g, '')
   }
-  
-  processed = processButtonSyntax(processed, brand)
+
+  processed = processButtonSyntax(processed, brand, safeValues)
   processed = processEmailClasses(processed, brand)
+  processed = replacePlaceholders(processed, safeValues)
   return processed
 }
 
@@ -291,6 +305,21 @@ function sanitizePlaceholderValues(values: Record<string, string>): Record<strin
     }
 
     sanitized[key] = escapeHtml(safeValue)
+  }
+
+  return sanitized
+}
+
+/**
+ * Sanitize placeholder values for plain-text email subjects (strip CRLF/control chars
+ * to prevent header injection, without HTML-escaping &, ', or ").
+ */
+export function sanitizeSubjectValues(values: Record<string, string>): Record<string, string> {
+  const sanitized: Record<string, string> = {}
+
+  for (const [rawKey, value] of Object.entries(values)) {
+    const key = rawKey.startsWith('{{') ? rawKey : `{{${rawKey}}}`
+    sanitized[key] = (value ?? '').replace(/[\r\n\x00-\x1F\x7F]+/g, ' ').trim()
   }
 
   return sanitized
@@ -766,10 +795,10 @@ export async function sendNewVersionEmail({
     '{{COMPANY_NAME}}': companyName,
     '{{PASSWORD_NOTICE}}': '', // Will be handled separately
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
   const unsubscribeSection = unsubscribeUrl ? renderUnsubscribeSection(unsubscribeUrl, brand, emailMessages) : ''
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   let bodyContent = processTemplateContent(template.bodyContent, {
     ...placeholderValues,
@@ -890,10 +919,10 @@ export async function sendProjectApprovedEmail({
     '{{COMPANY_NAME}}': companyName,
     '{{APPROVAL_MESSAGE}}': approvalMessage,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
   const unsubscribeSection = unsubscribeUrl ? renderUnsubscribeSection(unsubscribeUrl, brand, emailMessages) : ''
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   let bodyContent = processTemplateContent(template.bodyContent, {
     ...placeholderValues,
@@ -985,10 +1014,10 @@ export async function sendCommentNotificationEmail({
     '{{COMPANY_NAME}}': companyName,
     '{{ATTACHMENTS}}': attachmentsHtml,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
   const unsubscribeSection = unsubscribeUrl ? renderUnsubscribeSection(unsubscribeUrl, brand, emailMessages) : ''
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   let bodyContent = processTemplateContent(template.bodyContent, {
     ...placeholderValues,
@@ -1084,9 +1113,9 @@ export async function sendAdminCommentNotificationEmail({
     '{{COMPANY_NAME}}': companyName,
     '{{ATTACHMENTS}}': attachmentsHtml,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand, brandingLogoUrl)
 
@@ -1182,10 +1211,10 @@ export async function sendAdminProjectApprovedEmail({
     '{{ADMIN_URL}}': `${appDomain}/admin`,
     '{{COMPANY_NAME}}': companyName,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
 
   // Process subject line
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   // Process body content with placeholders, buttons, and inline styles
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand, brandingLogoUrl)
@@ -1289,10 +1318,10 @@ export async function sendProjectGeneralNotificationEmail({
     '{{VIDEO_LIST}}': videoListHtml,
     '{{PASSWORD_NOTICE}}': passwordNotice,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
   const unsubscribeSection = unsubscribeUrl ? renderUnsubscribeSection(unsubscribeUrl, brand, emailMessages) : ''
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   let bodyContent = processTemplateContent(template.bodyContent, {
     ...placeholderValues,
@@ -1355,10 +1384,10 @@ export async function sendPasswordEmail({
     '{{PASSWORD}}': password,
     '{{COMPANY_NAME}}': companyName,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
   const unsubscribeSection = unsubscribeUrl ? renderUnsubscribeSection(unsubscribeUrl, brand, emailMessages) : ''
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   let bodyContent = processTemplateContent(template.bodyContent, {
     ...placeholderValues,
@@ -1414,9 +1443,9 @@ export async function sendPasswordResetEmail({
     '{{COMPANY_NAME}}': companyName,
     '{{EXPIRY_TIME}}': '30 minutes',
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand, brandingLogoUrl)
 
@@ -1474,9 +1503,9 @@ export async function sendDueDateReminderEmail({
     '{{ADMIN_URL}}': adminUrl,
     '{{COMPANY_NAME}}': companyName,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
 
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand, brandingLogoUrl)
 
@@ -1514,14 +1543,15 @@ export async function sendDueDateReminderEmail({
  * Test SMTP connection and send a test email
  */
 export async function testEmailConnection(testEmail: string, customConfig?: any) {
+  let transporter: Awaited<ReturnType<typeof createTransporter>> | null = null
   try {
     const settings = customConfig || await getEmailSettings()
-    const transporter = await createTransporter(customConfig)
+    transporter = await createTransporter(customConfig)
     const brand = getEmailBrand(settings.accentColor)
     const brandingLogoUrl = buildBrandingLogoUrl(settings)
-  const locale = settings.language || 'en'
-  const emailMessages = await loadEmailMessages(locale).catch(() => null)
-  const smtpTestMessages = emailMessages?.smtpTest || {}
+    const locale = settings.language || 'en'
+    const emailMessages = await loadEmailMessages(locale).catch(() => null)
+    const smtpTestMessages = emailMessages?.smtpTest || {}
 
     await transporter.verify()
 
@@ -1540,34 +1570,30 @@ export async function testEmailConnection(testEmail: string, customConfig?: any)
         <div style="border:1px solid ${brand.border}; border-radius:10px; padding:14px 16px; background:${brand.surfaceAlt};">
           <div style="font-size:12px; letter-spacing:0.12em; text-transform:uppercase; color:${brand.muted}; margin-bottom:8px; font-weight:700;">${smtpTestMessages.connectionDetails || 'Connection details'}</div>
           <div style="font-size:14px; color:${brand.text}; line-height:1.6;">
-            <div><strong>${smtpTestMessages.serverLabel || 'Server'}:</strong> ${settings.smtpServer}</div>
-            <div><strong>${smtpTestMessages.portLabel || 'Port'}:</strong> ${settings.smtpPort}</div>
-            <div><strong>${smtpTestMessages.securityLabel || 'Security'}:</strong> ${settings.smtpSecure || 'STARTTLS'}</div>
-            <div><strong>${smtpTestMessages.fromLabel || 'From'}:</strong> ${settings.smtpFromAddress}</div>
+            <div><strong>${smtpTestMessages.serverLabel || 'Server'}:</strong> ${escapeHtml(String(settings.smtpServer ?? ''))}</div>
+            <div><strong>${smtpTestMessages.portLabel || 'Port'}:</strong> ${escapeHtml(String(settings.smtpPort ?? ''))}</div>
+            <div><strong>${smtpTestMessages.securityLabel || 'Security'}:</strong> ${escapeHtml(String(settings.smtpSecure || 'STARTTLS'))}</div>
+            <div><strong>${smtpTestMessages.fromLabel || 'From'}:</strong> ${escapeHtml(String(settings.smtpFromAddress ?? ''))}</div>
           </div>
         </div>
       `,
     })
 
-    if (customConfig) {
-      await transporter.sendMail({
-        from: settings.smtpFromAddress,
-        to: testEmail,
-        subject: smtpTestMessages.subject || 'Test Email - SMTP Configuration Working',
-        html,
-      })
-    } else {
-      await sendEmail({
-        to: testEmail,
-        subject: smtpTestMessages.subject || 'Test Email - SMTP Configuration Working',
-        html,
-      })
-    }
+    await transporter.sendMail({
+      from: settings.smtpFromAddress,
+      to: testEmail,
+      subject: smtpTestMessages.subject || 'Test Email - SMTP Configuration Working',
+      html,
+    })
 
     return { success: true, message: smtpTestMessages.success || 'Test email sent successfully!' }
   } catch (error) {
     logError('Email test failed:', error)
     throw error
+  } finally {
+    if (transporter) {
+      try { transporter.close() } catch {}
+    }
   }
 }
 
@@ -1628,9 +1654,9 @@ export async function sendAdminClientUploadEmail({
     '{{ADMIN_URL}}': adminUrl,
     '{{COMPANY_NAME}}': companyName,
   }
-  const safePlaceholderValues = sanitizePlaceholderValues(placeholderValues)
+  const safeSubjectValues = sanitizeSubjectValues(placeholderValues)
 
-  const subject = replacePlaceholders(template.subject, safePlaceholderValues)
+  const subject = replacePlaceholders(template.subject, safeSubjectValues)
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand, brandingLogoUrl)
 
   const html = renderEmailShell({

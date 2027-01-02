@@ -85,12 +85,17 @@ export async function POST(
     }
 
     const MAX_FAILED_ATTEMPTS = await getMaxAuthAttempts()
+    const GLOBAL_MAX_FAILED_ATTEMPTS = Math.max(MAX_FAILED_ATTEMPTS * 3, 15)
 
     const redisClient = getRedis()
-    const rateLimitKey = getIdentifier(request, token, email.toLowerCase().trim())
+    const normalizedEmail = email.toLowerCase().trim()
+    const rateLimitKey = getIdentifier(request, token, normalizedEmail)
+    const globalEmailHash = crypto.createHash('sha256').update(normalizedEmail).digest('hex').slice(0, 16)
+    const globalRateLimitKey = `ratelimit:otp-global:${token}:${globalEmailHash}`
 
-    const lockoutData = await redisClient.get(rateLimitKey)
-    if (lockoutData) {
+    for (const checkKey of [rateLimitKey, globalRateLimitKey]) {
+      const lockoutData = await redisClient.get(checkKey)
+      if (!lockoutData) continue
       const { count, lockoutUntil } = JSON.parse(lockoutData)
       const now = Date.now()
 
@@ -153,8 +158,7 @@ export async function POST(
     if (!result.success) {
       const now = Date.now()
       const ttlSeconds = Math.ceil(RATE_LIMIT_WINDOW_MS / 1000)
-      const count = Number(await redisClient.eval(
-        `local now = tonumber(ARGV[1])
+      const lockoutLua = `local now = tonumber(ARGV[1])
          local windowMs = tonumber(ARGV[2])
          local maxAttempts = tonumber(ARGV[3])
          local ttl = tonumber(ARGV[4])
@@ -171,7 +175,9 @@ export async function POST(
          local entry = { count = count, firstAttempt = firstAttempt, lastAttempt = now }
          if count >= maxAttempts then entry.lockoutUntil = now + windowMs end
          redis.call('SETEX', KEYS[1], ttl, cjson.encode(entry))
-         return count`,
+         return count`
+      const count = Number(await redisClient.eval(
+        lockoutLua,
         1,
         rateLimitKey,
         String(now),
@@ -179,6 +185,15 @@ export async function POST(
         String(MAX_FAILED_ATTEMPTS),
         String(ttlSeconds)
       )) || 1
+      await redisClient.eval(
+        lockoutLua,
+        1,
+        globalRateLimitKey,
+        String(now),
+        String(RATE_LIMIT_WINDOW_MS),
+        String(GLOBAL_MAX_FAILED_ATTEMPTS),
+        String(ttlSeconds)
+      )
 
       const ipAddress = getClientIpAddress(request)
       await logSecurityEvent({

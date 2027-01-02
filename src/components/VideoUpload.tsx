@@ -101,7 +101,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
       return { valid: false, error: t('fileEmpty') }
     }
 
-    // Read first 12 bytes to check for MP4/MOV signature
+    // Read first 12 bytes to check container magic bytes (MP4/MOV, WebM/MKV, AVI)
     try {
       const headerBytes = await new Promise<Uint8Array>((resolve, reject) => {
         const reader = new FileReader()
@@ -116,29 +116,30 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
         reader.readAsArrayBuffer(file.slice(0, 12))
       })
 
-      // Check for valid MP4/MOV file signature
-      // MP4 files start with: 00 00 00 XX 66 74 79 70 (ftyp atom)
-      // where XX is the size of the atom (typically 18-20 bytes)
       if (headerBytes.length < 12) {
         return { valid: false, error: t('fileTooSmall') }
       }
 
-      // Check for ftyp atom at position 4-8
-      const ftypSignature = String.fromCharCode(...headerBytes.subarray(4, 8))
-
-      if (ftypSignature === 'ftyp') {
-        return { valid: true }
-      }
-
-      // Also check for mdat atom (some MP4s start with this)
-      const mdatSignature = String.fromCharCode(...headerBytes.subarray(4, 8))
-      if (mdatSignature === 'mdat') {
-        return { valid: true }
-      }
-
-      const validAtoms = ['wide', 'free', 'moov']
+      // ISO BMFF (MP4/MOV): ftyp, mdat, wide, free, moov at offset 4..8
       const atomType = String.fromCharCode(...headerBytes.subarray(4, 8))
-      if (validAtoms.includes(atomType)) {
+      if (['ftyp', 'mdat', 'wide', 'free', 'moov'].includes(atomType)) {
+        return { valid: true }
+      }
+
+      // EBML (WebM/MKV): 0x1A 0x45 0xDF 0xA3 at offset 0..4
+      if (
+        headerBytes[0] === 0x1a &&
+        headerBytes[1] === 0x45 &&
+        headerBytes[2] === 0xdf &&
+        headerBytes[3] === 0xa3
+      ) {
+        return { valid: true }
+      }
+
+      // RIFF AVI: "RIFF" at 0..4 and "AVI " at 8..12
+      const riffHeader = String.fromCharCode(...headerBytes.subarray(0, 4))
+      const aviHeader = String.fromCharCode(...headerBytes.subarray(8, 12))
+      if (riffHeader === 'RIFF' && aviHeader === 'AVI ') {
         return { valid: true }
       }
 
@@ -146,7 +147,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
         valid: false,
         error: t('invalidVideo')
       }
-    } catch (err) {
+    } catch {
       return { valid: false, error: t('failedToRead') }
     }
   }
@@ -239,6 +240,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
             },
             onSuccess: () => {
               setUploading(false)
+              setPaused(false)
               setProgress(100)
               clearFileContext(file)
               clearUploadMetadata(file)
@@ -257,6 +259,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
               }
               setError(err.message)
               setUploading(false)
+              setPaused(false)
               s3UploadKey.current = null
             },
           },
@@ -322,6 +325,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
 
           onSuccess: () => {
             setUploading(false)
+            setPaused(false)
             setProgress(100)
 
             clearFileContext(file)
@@ -359,6 +363,7 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
 
           setError(errorMessage)
           setUploading(false)
+          setPaused(false)
           resetTusAuthRetry(uploadRef.current)
           uploadRef.current = null
         },
@@ -462,7 +467,9 @@ export default function VideoUpload({ projectId, videoName, onUploadComplete, on
 
     if (!uploading && e.dataTransfer.files.length > 0) {
       const droppedFile = e.dataTransfer.files[0]
-      if (droppedFile.type.startsWith('video/')) {
+      const ext = droppedFile.name.toLowerCase().slice(droppedFile.name.lastIndexOf('.'))
+      const isSupportedVideo = droppedFile.type.startsWith('video/') || ['.mp4', '.mov', '.avi', '.webm', '.mkv'].includes(ext)
+      if (isSupportedVideo) {
         setFile(droppedFile)
       } else {
         setError(t('dropVideoHere'))

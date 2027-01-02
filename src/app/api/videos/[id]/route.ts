@@ -88,22 +88,24 @@ async function updateProjectStatus(
   approved: boolean,
   currentStatus: string
 ): Promise<void> {
-  const allApproved = await checkAllVideosApproved(projectId)
-
   const autoApprove = await getAutoApproveProject()
 
-  if (allApproved && approved && autoApprove) {
-    await prisma.project.update({
-      where: { id: projectId },
-      data: {
-        status: 'APPROVED',
-        approvedAt: new Date(),
-        approvedVideoId: videoId
-      }
-    })
+  if (approved && autoApprove) {
+    // Only auto-approve projects currently IN_REVIEW (never reactivate ARCHIVED or SHARE_ONLY)
+    const allApproved = await checkAllVideosApproved(projectId)
+    if (allApproved) {
+      await prisma.project.updateMany({
+        where: { id: projectId, status: 'IN_REVIEW' },
+        data: {
+          status: 'APPROVED',
+          approvedAt: new Date(),
+          approvedVideoId: videoId
+        }
+      })
+    }
   } else if (!approved && currentStatus === 'APPROVED') {
-    await prisma.project.update({
-      where: { id: projectId },
+    await prisma.project.updateMany({
+      where: { id: projectId, status: 'APPROVED' },
       data: {
         status: 'IN_REVIEW',
         approvedAt: null,
@@ -247,36 +249,47 @@ export async function DELETE(
       return NextResponse.json({ error: videoMessages.videoNotFoundApi || 'Video not found' }, { status: 404 })
     }
 
-    try {
-      // Only delete asset files if no other assets share the same storage path
-      for (const asset of video.assets) {
+    // Isolate each file deletion so a single missing/failed file never leaves the rest orphaned
+    const safeDeleteFile = async (p: string) => {
+      try {
+        await deleteFile(p)
+      } catch (err) {
+        logError(`Failed to delete file ${p} for video ${video.id}:`, err)
+      }
+    }
+
+    for (const asset of video.assets) {
+      try {
         const sharedCount = await prisma.videoAsset.count({
           where: {
             storagePath: asset.storagePath,
             id: { not: asset.id },
           },
         })
-
         if (sharedCount === 0) {
-          await deleteFile(asset.storagePath)
+          await safeDeleteFile(asset.storagePath)
         }
+      } catch (err) {
+        logError(`Failed to check/delete asset ${asset.id} for video ${video.id}:`, err)
       }
+    }
 
-      for (const p of [
-        video.originalStoragePath,
-        video.preview2160Path,
-        video.preview1080Path,
-        video.preview720Path,
-        video.cleanPreview2160Path,
-        video.cleanPreview1080Path,
-        video.cleanPreview720Path,
-      ]) {
-        if (p) {
-          await deleteFile(p)
-        }
+    for (const p of [
+      video.originalStoragePath,
+      video.preview2160Path,
+      video.preview1080Path,
+      video.preview720Path,
+      video.cleanPreview2160Path,
+      video.cleanPreview1080Path,
+      video.cleanPreview720Path,
+    ]) {
+      if (p) {
+        await safeDeleteFile(p)
       }
+    }
 
-      if (video.thumbnailPath) {
+    if (video.thumbnailPath) {
+      try {
         const thumbnailSharedAssets = await prisma.videoAsset.count({
           where: {
             storagePath: video.thumbnailPath,
@@ -291,15 +304,22 @@ export async function DELETE(
         })
 
         if (thumbnailSharedAssets === 0 && thumbnailSharedVideos === 0) {
-          await deleteFile(video.thumbnailPath)
+          await safeDeleteFile(video.thumbnailPath)
         }
+      } catch (err) {
+        logError(`Failed to check/delete thumbnail for video ${video.id}:`, err)
       }
-    } catch (error) {
-      logError(`Failed to delete files for video ${video.id}:`, error)
     }
 
-    await prisma.video.delete({
-      where: { id: id },
+    // Delete video and prune empty VideoGroup so PUT /api/projects/[id]/video-order never fails with ORDER_MISMATCH
+    await prisma.$transaction(async (tx) => {
+      await tx.video.delete({ where: { id } })
+      if (video.groupId) {
+        const remaining = await tx.video.count({ where: { groupId: video.groupId } })
+        if (remaining === 0) {
+          await tx.videoGroup.delete({ where: { id: video.groupId } }).catch(() => {})
+        }
+      }
     })
 
     return NextResponse.json({

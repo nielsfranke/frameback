@@ -5,8 +5,10 @@ const ALLOWED_VIDEO_TYPES = [
   'video/mp4',
   'video/quicktime',
   'video/x-msvideo',
+  'video/vnd.avi',
   'video/webm',
   'video/x-matroska',
+  'video/matroska',
   'video/avi'
 ]
 
@@ -20,7 +22,7 @@ export const ALLOWED_ASSET_TYPES = {
   image: {
     // SVG intentionally excluded - can contain embedded JavaScript/XSS payloads
     extensions: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.psd', '.ai', '.eps'],
-    mimeTypes: ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/tiff', 'image/vnd.adobe.photoshop', 'application/postscript', 'application/pdf']
+    mimeTypes: ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/tiff', 'image/vnd.adobe.photoshop', 'application/postscript', 'application/eps', 'application/pdf']
   },
   thumbnail: {
     extensions: ['.jpg', '.jpeg', '.png'],
@@ -28,11 +30,11 @@ export const ALLOWED_ASSET_TYPES = {
   },
   audio: {
     extensions: ['.mp3', '.wav', '.aac', '.flac', '.ogg', '.m4a', '.wma'],
-    mimeTypes: ['audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/aac', 'audio/flac', 'audio/ogg', 'audio/mp4', 'audio/x-ms-wma']
+    mimeTypes: ['audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/aac', 'audio/flac', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/x-ms-wma', 'audio/x-ms-asf']
   },
   video: {
     extensions: ['.mp4', '.mov', '.avi', '.mkv', '.mxf', '.prores'],
-    mimeTypes: ['video/mp4', 'video/quicktime', 'video/x-msvideo', 'video/x-matroska', 'video/webm', 'application/octet-stream']
+    mimeTypes: ['video/mp4', 'video/quicktime', 'video/x-msvideo', 'video/vnd.avi', 'video/avi', 'video/x-matroska', 'video/matroska', 'video/webm', 'application/mxf', 'application/octet-stream']
   },
   subtitle: {
     extensions: ['.srt', '.vtt', '.ass', '.ssa', '.sub'],
@@ -44,7 +46,7 @@ export const ALLOWED_ASSET_TYPES = {
   },
   document: {
     extensions: ['.pdf', '.doc', '.docx', '.txt', '.md', '.rtf'],
-    mimeTypes: ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'application/rtf']
+    mimeTypes: ['application/pdf', 'application/msword', 'application/x-cfb', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'application/rtf']
   },
   archive: {
     extensions: ['.zip', '.rar', '.7z', '.tar', '.gz'],

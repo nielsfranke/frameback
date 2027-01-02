@@ -49,16 +49,27 @@ const Player = forwardRef<PlayerHandle, Props>(function Player(
   const frame = useRef<HTMLDivElement>(null)
   const sliderRef = useRef<HTMLDivElement>(null)
   const scrubbingRef = useRef(false)
+  const pendingSeekRef = useRef<number | null>(null)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(knownDuration || 0)
+  const [videoError, setVideoError] = useState(false)
 
   const applySeek = useCallback((s: number) => {
     const v = video.current
-    const max = v?.duration && Number.isFinite(v.duration) ? v.duration : duration
-    const clamped = clamp(Number.isFinite(s) ? s : 0, 0, Math.max(0, max))
-    if (v) v.currentTime = clamped
+    const target = Number.isFinite(s) && s >= 0 ? s : 0
+    if (!v || v.readyState < 1) {
+      // Queue seek until loadedmetadata so deep-links (?t=) work reliably on slow networks
+      pendingSeekRef.current = target
+      setTime(target)
+      onTime?.(target)
+      return
+    }
+    const max = v.duration && Number.isFinite(v.duration) ? v.duration : duration
+    const clamped = clamp(target, 0, Math.max(0, max))
+    v.currentTime = clamped
+    pendingSeekRef.current = null
     setTime(clamped)
     onTime?.(clamped)
   }, [duration, onTime])
@@ -69,7 +80,7 @@ const Player = forwardRef<PlayerHandle, Props>(function Player(
     currentTime: () => video.current?.currentTime ?? 0,
   }), [applySeek])
 
-  useEffect(() => { setTime(0); setPlaying(false) }, [src])
+  useEffect(() => { setTime(0); setPlaying(false); setVideoError(false) }, [src])
 
   const toggle = useCallback(() => {
     const v = video.current
@@ -154,11 +165,38 @@ const Player = forwardRef<PlayerHandle, Props>(function Player(
           preload="metadata"
           className="h-full w-full object-contain"
           onClick={() => { frame.current?.focus({ preventScroll: true }); toggle() }}
-          onPlay={() => setPlaying(true)}
+          onPlay={() => { setPlaying(true); setVideoError(false) }}
           onPause={() => setPlaying(false)}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || knownDuration)}
+          onError={() => { setPlaying(false); setVideoError(true) }}
+          onLoadedMetadata={(e) => {
+            const loadedDur = e.currentTarget.duration || knownDuration
+            setDuration(loadedDur)
+            setVideoError(false)
+            if (pendingSeekRef.current !== null) {
+              const clamped = clamp(pendingSeekRef.current, 0, Math.max(0, loadedDur))
+              e.currentTarget.currentTime = clamped
+              pendingSeekRef.current = null
+              setTime(clamped)
+              onTime?.(clamped)
+            }
+          }}
           onTimeUpdate={(e) => { setTime(e.currentTarget.currentTime); onTime?.(e.currentTarget.currentTime) }}
         />
+        {videoError && (
+          <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-4 text-center text-sm text-white">
+            <p>{t('streamUnavailable')}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setVideoError(false)
+                video.current?.load()
+              }}
+              className="rounded-md bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+            >
+              {t('retry')}
+            </button>
+          </div>
+        )}
         {showPreviewBadge && (
           <span className="pointer-events-none absolute right-3 top-3 rounded-md bg-black/55 px-2 py-1 text-[11px] font-bold uppercase tracking-widest text-white/85">
             {t('previewBadge')}

@@ -414,6 +414,8 @@ export function useCommentManagement({
     const commentTimestamp = selectedTimestamp
     const commentVideoId = validatedVideoId
     const commentParentId = replyingToCommentId
+    const savedAnnotation = pendingAnnotation
+    const savedTimecodeEnd = selectedTimecodeEnd
     setNewComment('')
     setSelectedTimestamp(null)
     // Keep selectedVideoId so user can post multiple comments
@@ -439,11 +441,11 @@ export function useCommentManagement({
         isInternal: isInternalComment,
       }
 
-      if (pendingAnnotation) {
-        requestBody.annotations = pendingAnnotation
+      if (savedAnnotation) {
+        requestBody.annotations = savedAnnotation
       }
-      if (selectedTimecodeEnd) {
-        requestBody.timecodeEnd = selectedTimecodeEnd
+      if (savedTimecodeEnd) {
+        requestBody.timecodeEnd = savedTimecodeEnd
       }
 
       if (isInternalComment) {
@@ -483,34 +485,21 @@ export function useCommentManagement({
         ? apiPost('/api/comments', requestBody)
         : Promise.reject(new Error('Authentication required to submit comment'))
 
-      submitPromise
-        .then((updatedComments) => {
-          setOptimisticComments(prev => prev.filter(c => c.id !== optimisticComment.id))
-
-          router.refresh()
-
-          window.dispatchEvent(new CustomEvent('commentPosted', {
-            detail: { comments: updatedComments }
-          }))
-        })
-        .catch((error) => {
-          setOptimisticComments(prev => prev.filter(c => c.id !== optimisticComment.id))
-          setNewComment(commentContent)
-          setSelectedTimestamp(commentTimestamp)
-          setSelectedVideoId(commentVideoId)
-          setAttachmentError(error instanceof Error ? error.message : 'Failed to submit comment')
-          setPendingAttachments(prev => {
-            const existingIds = new Set(prev.map(a => a.assetId))
-            const toRestore = attachmentsForComment.filter(a => !existingIds.has(a.assetId))
-            return toRestore.length > 0 ? [...prev, ...toRestore] : prev
-          })
-        })
+      const updatedComments = await submitPromise
+      setOptimisticComments(prev => prev.filter(c => c.id !== optimisticComment.id))
+      router.refresh()
+      window.dispatchEvent(new CustomEvent('commentPosted', {
+        detail: { comments: updatedComments }
+      }))
 
     } catch (error) {
       setOptimisticComments(prev => prev.filter(c => c.id !== optimisticComment.id))
       setNewComment(commentContent)
       setSelectedTimestamp(commentTimestamp)
       setSelectedVideoId(commentVideoId)
+      setReplyingToCommentId(commentParentId)
+      setPendingAnnotation(savedAnnotation)
+      setSelectedTimecodeEnd(savedTimecodeEnd)
       setAttachmentError(error instanceof Error ? error.message : 'Failed to submit comment')
       setPendingAttachments(prev => {
         const existingIds = new Set(prev.map(a => a.assetId))

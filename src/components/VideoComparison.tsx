@@ -438,6 +438,7 @@ export default function VideoComparison({
                     poster={(versionB as any)?.thumbnailUrl || undefined}
                     className="w-full h-full object-contain cursor-pointer"
                     crossOrigin="anonymous"
+                    muted
                     playsInline
                     preload="auto"
                     onLoadedMetadata={handleLoadedMetadata}

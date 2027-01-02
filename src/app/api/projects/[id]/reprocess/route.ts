@@ -107,11 +107,13 @@ export async function POST(
         filesToDelete.map(filePath => deleteFile(filePath))
       )
 
-      // Reset video status and clear preview paths
+      // Reset video status and clear preview paths + previous processing error
       await prisma.video.update({
         where: { id: video.id },
         data: {
           status: 'PROCESSING',
+          processingProgress: 0,
+          processingError: null,
           preview2160Path: null,
           preview720Path: null,
           preview1080Path: null,

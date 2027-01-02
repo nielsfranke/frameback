@@ -4,6 +4,7 @@ import { isS3Mode } from '@/lib/storage'
 import { s3CompleteMultipartUpload, s3DeleteFile, s3GetFileSize } from '@/lib/s3-storage'
 import { verifyS3UploadAccess } from '@/lib/s3-upload-auth'
 import { videoQueue, getAssetQueue, getProjectUploadQueue, getPhotoQueue } from '@/lib/queue'
+import { getRedis } from '@/lib/redis'
 import { logError, logMessage } from '@/lib/logging'
 import { rateLimit } from '@/lib/rate-limit'
 import { getRateLimitSettings } from '@/lib/settings'
@@ -152,6 +153,38 @@ export async function POST(request: NextRequest) {
       dbProjectUpload = pu
     }
 
+    // ── Serialize completion per target via Redis lock to prevent parallel S3 overwrites/deletes ──
+    const redis = getRedis()
+    const lockKey = `lock:s3_complete:${target.kind}:${target.id}`
+    const locked = await redis.set(lockKey, '1', 'EX', 120, 'NX').catch(() => 'OK')
+    if (locked !== 'OK') {
+      return NextResponse.json({ error: 'Upload completion already in progress' }, { status: 409 })
+    }
+
+    try {
+    // Re-check DB state inside the lock before touching S3
+    if (dbVideo) {
+      const fresh = await prisma.video.findUnique({ where: { id: dbVideo.id }, select: { status: true } })
+      if (!fresh || fresh.status !== 'UPLOADING') {
+        return NextResponse.json({ error: 'Video is no longer in UPLOADING state' }, { status: 409 })
+      }
+    } else if (dbAsset) {
+      const fresh = await prisma.videoAsset.findUnique({ where: { id: dbAsset.id }, select: { uploadCompletedAt: true } })
+      if (!fresh || fresh.uploadCompletedAt !== null) {
+        return NextResponse.json({ error: 'Asset upload has already been completed' }, { status: 409 })
+      }
+    } else if (dbPhoto) {
+      const fresh = await prisma.photo.findUnique({ where: { id: dbPhoto.id }, select: { uploadCompletedAt: true } })
+      if (!fresh || fresh.uploadCompletedAt !== null) {
+        return NextResponse.json({ error: 'Photo upload has already been completed' }, { status: 409 })
+      }
+    } else if (dbProjectUpload) {
+      const fresh = await prisma.projectUpload.findUnique({ where: { id: dbProjectUpload.id }, select: { uploadCompletedAt: true } })
+      if (!fresh || fresh.uploadCompletedAt !== null) {
+        return NextResponse.json({ error: 'Upload has already been completed' }, { status: 409 })
+      }
+    }
+
     // ── Complete the multipart upload on S3 ────────────────────────────────────
     const completedParts: CompletedPart[] = parts
       .map((p) => ({
@@ -275,6 +308,9 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({ ok: true })
+    } finally {
+      await redis.del(lockKey).catch(() => {})
+    }
   } catch (error) {
     logError('[S3 COMPLETE] Error:', error)
     return NextResponse.json({ error: 'Failed to complete upload' }, { status: 500 })

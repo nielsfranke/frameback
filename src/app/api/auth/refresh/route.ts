@@ -25,13 +25,12 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const tokenHash = hashToken(presentedToken)
-
+    // SECURITY: Rate limit by IP (not by presented token hash, which arbitrary fake tokens bypass)
     const rateLimitResult = await rateLimit(request, {
       windowMs: 60 * 1000,
-      maxRequests: 8,
+      maxRequests: 30,
       message: authMessages.tooManyRefreshAttempts || 'Too many refresh attempts. Please wait a moment.',
-    }, `auth-refresh:${tokenHash}`)
+    }, 'auth-refresh')
     if (rateLimitResult) return rateLimitResult
 
     const fingerprint = hashFingerprint(request.headers.get('user-agent') || 'unknown')

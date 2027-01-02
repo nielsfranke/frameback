@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { generatePasskeyAuthenticationOptions } from '@/lib/passkey'
 import { isPasskeyConfigured } from '@/lib/settings'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { checkRateLimit, rateLimit } from '@/lib/rate-limit'
 import { safeParseBodyTolerant } from '@/lib/validation'
 import { getClientIpAddress } from '@/lib/utils'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
@@ -40,7 +40,15 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) return parsed.response
     const { email } = parsed.data
 
-    // SECURITY: Rate limit check (prevents DoS, email enumeration)
+    // SECURITY: Per-IP rate limit (actually increments) to prevent challenge flooding / enumeration
+    const ipLimitResponse = await rateLimit(request, {
+      windowMs: 60 * 1000,
+      maxRequests: 30,
+      message: authMessages.tooManyRequestsTryAgainLater || 'Too many requests. Please try again later.',
+    }, 'passkey-auth-options')
+    if (ipLimitResponse) return ipLimitResponse
+
+    // SECURITY: Also honor account login lockout
     const rateLimitKey = email || getClientIpAddress(request)
     const rateLimitCheck = await checkRateLimit(request, 'login', rateLimitKey)
     if (rateLimitCheck.limited) {

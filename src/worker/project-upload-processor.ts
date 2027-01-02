@@ -38,14 +38,14 @@ async function generateUploadThumbnail(
         .webp({ quality: THUMBNAIL_QUALITY })
         .toBuffer()
     } else if (mimeType.startsWith('video/')) {
-      frameFilePath = path.join(TEMP_DIR, `${uploadId}-frame.jpg`)
+      frameFilePath = path.join(TEMP_DIR, `${uploadId}-${randomUUID()}-frame.jpg`)
       await generateThumbnail(tempFilePath, frameFilePath, 1)
       thumbnailBuffer = await sharp(frameFilePath)
         .resize(THUMBNAIL_SIZE, THUMBNAIL_SIZE, { fit: 'inside', withoutEnlargement: true })
         .webp({ quality: THUMBNAIL_QUALITY })
         .toBuffer()
     } else if (mimeType.startsWith('audio/')) {
-      frameFilePath = path.join(TEMP_DIR, `${uploadId}-wave.png`)
+      frameFilePath = path.join(TEMP_DIR, `${uploadId}-${randomUUID()}-wave.png`)
       await generateWaveformImage(tempFilePath, frameFilePath)
       thumbnailBuffer = await sharp(frameFilePath)
         .flatten({ background: '#18181b' })

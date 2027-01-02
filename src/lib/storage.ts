@@ -219,14 +219,12 @@ export async function downloadFile(filePath: string): Promise<Readable> {
  */
 export function lazyDownloadFile(filePath: string): Readable {
   async function* read() {
-    let source: Readable
     try {
-      source = await downloadFile(filePath)
+      const source = await downloadFile(filePath)
+      yield* source
     } catch (error) {
-      logError(`Error opening ${filePath} for archive:`, error)
-      return
+      logError(`Error reading ${filePath} for archive:`, error)
     }
-    yield* source
   }
   return Readable.from(read(), { objectMode: false })
 }

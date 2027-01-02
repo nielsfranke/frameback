@@ -4,10 +4,10 @@ import { prisma } from '@/lib/db'
 import { getClientIpAddress } from '@/lib/utils'
 
 /** Check share-blocking project flags in one query for non-admin callers. */
-async function getProjectShareFlags(projectId: string): Promise<{ status: string; photoOnlyShare: boolean } | null> {
+async function getProjectShareFlags(projectId: string): Promise<{ status: string; photoOnlyShare: boolean; guestMode: boolean } | null> {
   return prisma.project.findUnique({
     where: { id: projectId },
-    select: { status: true, photoOnlyShare: true },
+    select: { status: true, photoOnlyShare: true, guestMode: true },
   })
 }
 
@@ -114,6 +114,54 @@ export async function verifyProjectAccess(
   const isUnauthenticated = authMode === 'NONE'
   if (isUnauthenticated && !shareContext) {
     const sessionId = `none:${projectId}:${getClientIpAddress(request)}`
+
+    // SECURITY: Projects with guestMode enabled restrict unauthenticated visitors to view-only
+    // even when authMode === 'NONE', matching GET /api/share/[token].
+    if (flags.guestMode) {
+      const guestPermissions = ['view']
+      if (!allowGuest) {
+        return {
+          authorized: false,
+          isAdmin: false,
+          isAuthenticated: false,
+          errorResponse: NextResponse.json(
+            { error: 'Guest users cannot perform this action' },
+            { status: 403 }
+          ),
+        }
+      }
+      if (requiredPermission && !guestPermissions.includes(requiredPermission)) {
+        return {
+          authorized: false,
+          isAdmin: false,
+          isAuthenticated: false,
+          errorResponse: NextResponse.json(
+            { error: 'Insufficient permissions' },
+            { status: 403 }
+          ),
+        }
+      }
+      if (requiredAnyPermission && !requiredAnyPermission.some(p => guestPermissions.includes(p))) {
+        return {
+          authorized: false,
+          isAdmin: false,
+          isAuthenticated: false,
+          errorResponse: NextResponse.json(
+            { error: 'Insufficient permissions' },
+            { status: 403 }
+          ),
+        }
+      }
+      return {
+        authorized: true,
+        isAdmin: false,
+        isAuthenticated: true,
+        isGuest: true,
+        permissions: guestPermissions,
+        shareTokenSessionId: sessionId,
+      }
+    }
+
     return {
       authorized: true,
       isAdmin: false,

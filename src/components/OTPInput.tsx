@@ -12,62 +12,74 @@ interface OTPInputProps {
 export function OTPInput({ value, onChange, disabled = false, autoFocus = false }: OTPInputProps) {
   const inputRefs = useRef<(HTMLInputElement | null)[]>([])
 
-  const handleChange = (index: number, e: ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value
+  // Represent 6 fixed slots so editing/deleting a middle digit never shifts subsequent digits left
+  const slots = Array.from({ length: 6 }, (_, i) => {
+    const ch = value[i]
+    return ch && /^\d$/.test(ch) ? ch : ''
+  })
 
-    // Only allow digits
-    if (val && !/^\d$/.test(val)) {
+  const emitSlots = (next: string[]) => {
+    // Keep trailing spaces trimmed, preserve internal blanks via space only while editing, or compact when complete
+    const trimmedRight = next.map((c) => c || ' ').join('').replace(/\s+$/, '')
+    onChange(trimmedRight)
+  }
+
+  const handleChange = (index: number, e: ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.replace(/\D/g, '')
+
+    // Handle multi-digit autofill (iOS/Android SMS/email OTP autofill)
+    if (raw.length >= 6) {
+      onChange(raw.slice(0, 6))
+      inputRefs.current[5]?.focus()
       return
     }
 
-    // Update value
-    const newValue = value.split('')
-    newValue[index] = val
-    onChange(newValue.join(''))
+    const digit = raw.slice(-1)
+    const next = [...slots]
+    next[index] = digit
+    emitSlots(next)
 
-    // Auto-focus next input
-    if (val && index < 5) {
+    if (digit && index < 5) {
       inputRefs.current[index + 1]?.focus()
     }
   }
 
   const handleKeyDown = (index: number, e: KeyboardEvent<HTMLInputElement>) => {
-    // Handle backspace
     if (e.key === 'Backspace') {
-      if (!value[index] && index > 0) {
-        // If current box is empty, go to previous box
+      e.preventDefault()
+      const next = [...slots]
+      if (next[index]) {
+        next[index] = ''
+        emitSlots(next)
+      } else if (index > 0) {
+        next[index - 1] = ''
+        emitSlots(next)
         inputRefs.current[index - 1]?.focus()
-      } else {
-        // Clear current box
-        const newValue = value.split('')
-        newValue[index] = ''
-        onChange(newValue.join(''))
       }
+      return
     }
 
-    // Handle arrow keys
     if (e.key === 'ArrowLeft' && index > 0) {
+      e.preventDefault()
       inputRefs.current[index - 1]?.focus()
     }
     if (e.key === 'ArrowRight' && index < 5) {
+      e.preventDefault()
       inputRefs.current[index + 1]?.focus()
     }
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault()
-    const pastedData = e.clipboardData.getData('text').trim()
+    const digitsOnly = e.clipboardData.getData('text').replace(/[\s-]/g, '').trim()
 
-    // Only process if it's 6 digits
-    if (/^\d{6}$/.test(pastedData)) {
-      onChange(pastedData)
-      // Focus last input
+    if (/^\d{6}$/.test(digitsOnly)) {
+      onChange(digitsOnly)
       inputRefs.current[5]?.focus()
     }
   }
 
   const handleFocus = (index: number) => {
-    // Select all text on focus for easy replacement
     inputRefs.current[index]?.select()
   }
 
@@ -79,8 +91,9 @@ export function OTPInput({ value, onChange, disabled = false, autoFocus = false 
           ref={(el) => { inputRefs.current[index] = el }}
           type="text"
           inputMode="numeric"
-          maxLength={1}
-          value={value[index] || ''}
+          autoComplete={index === 0 ? 'one-time-code' : 'off'}
+          maxLength={index === 0 ? 6 : 1}
+          value={slots[index]}
           onChange={(e) => handleChange(index, e)}
           onKeyDown={(e) => handleKeyDown(index, e)}
           onPaste={handlePaste}

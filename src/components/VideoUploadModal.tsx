@@ -56,8 +56,41 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
   const uploadRefs = useRef<Map<string, tus.Upload>>(new Map())
   // Tracks the S3 upload key per item ID so we can abort them on remove
   const s3UploadKeys = useRef<Map<string, string>>(new Map())
+  // Tracks active/uncompleted DB video records so cancel/unmount deletes zombie UPLOADING rows
+  const activeVideoRecords = useRef<Map<string, { videoId: string; file: File }>>(new Map())
   // Prevent infinite loops: auto-recover stale resume metadata at most once per item
   const autoRecoveryAttempted = useRef<Set<string>>(new Set())
+
+  const isSupportedVideoFile = (file: File): boolean => {
+    if (file.type.startsWith('video/')) return true
+    const dot = file.name.lastIndexOf('.')
+    if (dot < 0) return false
+    const ext = file.name.toLowerCase().slice(dot)
+    return ['.mp4', '.mov', '.avi', '.webm', '.mkv'].includes(ext)
+  }
+
+  useEffect(() => {
+    const tusMap = uploadRefs.current
+    const s3Map = s3UploadKeys.current
+    const recordMap = activeVideoRecords.current
+    return () => {
+      tusMap.forEach((u) => {
+        try { u.abort(true) } catch {}
+      })
+      tusMap.clear()
+      s3Map.forEach((k) => {
+        try { abortS3Upload(k) } catch {}
+      })
+      s3Map.clear()
+      recordMap.forEach(({ videoId, file }) => {
+        void apiDelete(`/api/videos/${videoId}`).catch(() => {})
+        clearUploadMetadata(file)
+        clearTUSFingerprint(file)
+        clearFileContext(file)
+      })
+      recordMap.clear()
+    }
+  }, [abortS3Upload])
 
   // Maximum length for video names (fits comfortably in modal)
   const MAX_VIDEO_NAME_LENGTH = 50
@@ -106,15 +139,24 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
         return { valid: false, error: t('fileTooSmall') }
       }
 
-      const ftypSignature = String.fromCharCode(...headerBytes.subarray(4, 8))
-      if (ftypSignature === 'ftyp') return { valid: true }
-
-      const mdatSignature = String.fromCharCode(...headerBytes.subarray(4, 8))
-      if (mdatSignature === 'mdat') return { valid: true }
-
-      const validAtoms = ['wide', 'free', 'moov']
+      // ISO BMFF (MP4/MOV)
       const atomType = String.fromCharCode(...headerBytes.subarray(4, 8))
-      if (validAtoms.includes(atomType)) return { valid: true }
+      if (['ftyp', 'mdat', 'wide', 'free', 'moov'].includes(atomType)) return { valid: true }
+
+      // EBML (WebM/MKV)
+      if (
+        headerBytes[0] === 0x1a &&
+        headerBytes[1] === 0x45 &&
+        headerBytes[2] === 0xdf &&
+        headerBytes[3] === 0xa3
+      ) {
+        return { valid: true }
+      }
+
+      // RIFF AVI
+      const riffHeader = String.fromCharCode(...headerBytes.subarray(0, 4))
+      const aviHeader = String.fromCharCode(...headerBytes.subarray(8, 12))
+      if (riffHeader === 'RIFF' && aviHeader === 'AVI ') return { valid: true }
 
       return {
         valid: false,
@@ -143,12 +185,12 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
     e.stopPropagation()
     setIsDragging(false)
 
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('video/'))
+    const files = Array.from(e.dataTransfer.files).filter(isSupportedVideoFile)
     addFiles(files)
   }
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith('video/'))
+    const files = Array.from(e.target.files || []).filter(isSupportedVideoFile)
     addFiles(files)
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
@@ -189,6 +231,14 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
     if (s3Key) {
       abortS3Upload(s3Key)
       s3UploadKeys.current.delete(id)
+    }
+    const activeRecord = activeVideoRecords.current.get(id)
+    if (activeRecord) {
+      activeVideoRecords.current.delete(id)
+      void apiDelete(`/api/videos/${activeRecord.videoId}`).catch(() => {})
+      clearUploadMetadata(activeRecord.file)
+      clearTUSFingerprint(activeRecord.file)
+      clearFileContext(activeRecord.file)
     }
     setPendingUploads(prev => prev.filter(u => u.id !== id))
   }
@@ -268,6 +318,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
         })
       }
 
+      activeVideoRecords.current.set(id, { videoId, file })
       setPendingUploads(prev => prev.map(u =>
         u.id === id ? { ...u, videoId } : u
       ))
@@ -300,6 +351,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
               ))
             },
             onSuccess: () => {
+              activeVideoRecords.current.delete(id)
               clearFileContext(file)
               clearUploadMetadata(file)
               autoRecoveryAttempted.current.delete(id)
@@ -344,6 +396,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
               }
 
               if (createdVideoRecord) {
+                activeVideoRecords.current.delete(id)
                 try { await apiDelete(`/api/videos/${videoId}`) } catch {}
                 clearUploadMetadata(file)
                 clearTUSFingerprint(file)
@@ -417,6 +470,7 @@ export function VideoUploadModal({ isOpen, onClose, projectId, onUploadComplete,
         },
 
         onSuccess: () => {
+          activeVideoRecords.current.delete(id)
           clearFileContext(file)
           clearUploadMetadata(file)
           clearTUSFingerprint(file)

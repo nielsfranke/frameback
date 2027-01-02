@@ -40,11 +40,10 @@ export async function DELETE(
       )
     }
 
-    // Security: Invalidate all sessions when a passkey is deleted
-    // This ensures if a passkey was compromised and is being removed,
-    // any sessions authenticated with it are terminated
-    await invalidateAdminSessions(targetUserId)
-    await clearPasskeyChallenges(targetUserId)
+    // Security: Invalidate all sessions of the ACTUAL passkey owner when deleted
+    const affectedUserId = result.ownerUserId || targetUserId
+    await invalidateAdminSessions(affectedUserId)
+    await clearPasskeyChallenges(affectedUserId)
 
     return NextResponse.json({ success: true })
   } catch (error) {

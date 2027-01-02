@@ -84,25 +84,15 @@ export default function PortalClient() {
     setView('check-email')
   }, [])
 
-  // Session expiration & inactivity TTL derived from JWT exp.
-  const [inactivityMs, setInactivityMs] = useState<number | undefined>(undefined)
+  // Session absolute expiration derived from JWT exp; inactivity timeout uses PortalSessionMonitor's real inactivity window.
   const [expiresAtMs, setExpiresAtMs] = useState<number | undefined>(undefined)
   useEffect(() => {
     if (!token) {
-      setInactivityMs(undefined)
       setExpiresAtMs(undefined)
       return
     }
     const exp = getPortalSessionExpSeconds(token)
-    if (!exp) {
-      setInactivityMs(undefined)
-      setExpiresAtMs(undefined)
-      return
-    }
-    const expMs = exp * 1000
-    const remainingMs = expMs - Date.now()
-    setExpiresAtMs(expMs)
-    setInactivityMs(remainingMs > 0 ? remainingMs : undefined)
+    setExpiresAtMs(exp ? exp * 1000 : undefined)
   }, [token])
 
   return (
@@ -165,7 +155,6 @@ export default function PortalClient() {
 
       {view === 'dashboard' && token && (
         <PortalSessionMonitor
-          inactivityTimeoutMs={inactivityMs}
           expiresAtMs={expiresAtMs}
           onTimeout={handleSessionTimeout}
         />

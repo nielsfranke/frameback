@@ -6,6 +6,7 @@ import { isSmtpConfigured } from '../lib/settings'
 import { logError, logMessage } from '../lib/logging'
 
 const REDIS_KEY = 'due_date_reminder:last_check'
+const REDIS_LOCK_KEY = 'lock:due_date_reminders'
 let firstRun = true
 
 export async function processDueDateReminders() {
@@ -26,9 +27,17 @@ export async function processDueDateReminders() {
     }
   }
 
+  // Prevent concurrent multi-replica runs
+  const locked = await redis.set(REDIS_LOCK_KEY, '1', 'EX', 300, 'NX')
+  if (locked !== 'OK') {
+    return
+  }
+
+  try {
   logMessage('[WORKER] Running daily due date reminder check...')
 
   const now = new Date()
+  const dayKey = now.toISOString().slice(0, 10)
   now.setHours(0, 0, 0, 0)
 
   const tomorrow = new Date(now)
@@ -81,22 +90,33 @@ export async function processDueDateReminders() {
   let externalFailures = 0
   let emailFailures = 0
 
-  // Send external notifications for each reminder
+  // Send external notifications (deduplicated per project & day so partial failures never re-spam)
   for (const project of allReminders) {
+    const extKey = `due_date_reminder:sent:${dayKey}:ext:${project.id}`
+    if (await redis.get(extKey)) continue
     try {
       const dueStr = new Date(project.dueDate!).toLocaleDateString()
+      const title = `Deadline Reminder: ${project.title}`
+      const body = `"${project.title}" is due ${project.reminderType} (${dueStr})`
       await enqueueExternalNotification({
         eventType: 'DUE_DATE_REMINDER',
-        title: `Deadline Reminder: ${project.title}`,
-        body: `"${project.title}" is due ${project.reminderType} (${dueStr})`,
+        title,
+        body,
+        pushData: {
+          projectId: project.id,
+          projectTitle: project.title,
+          title,
+          body,
+        },
       })
+      await redis.set(extKey, '1', 'EX', 86400)
     } catch (notificationError) {
       externalFailures++
       logError(`[WORKER] Failed to enqueue due date reminder notification (projectId=${project.id})`, notificationError)
     }
   }
 
-  // Send email reminders to all admins
+  // Send email reminders to all admins (deduplicated per project & day)
   try {
     const smtpReady = await isSmtpConfigured()
     if (!smtpReady) {
@@ -112,6 +132,8 @@ export async function processDueDateReminders() {
         logMessage('[WORKER] No admin emails found — skipping due date reminder emails')
       } else {
         for (const project of allReminders) {
+          const mailKey = `due_date_reminder:sent:${dayKey}:mail:${project.id}`
+          if (await redis.get(mailKey)) continue
           try {
             const dueStr = new Date(project.dueDate!).toLocaleDateString('en-US', {
               year: 'numeric',
@@ -127,13 +149,15 @@ export async function processDueDateReminders() {
             if (!emailRes.success) {
               emailFailures++
               logError(`[WORKER] Failed to send due date reminder email (projectId=${project.id}): ${emailRes.message}`)
+            } else {
+              await redis.set(mailKey, '1', 'EX', 86400)
             }
           } catch (emailError) {
             emailFailures++
             logError(`[WORKER] Failed to send due date reminder email (projectId=${project.id})`, emailError)
           }
         }
-        logMessage(`[WORKER] Sent due date reminder emails to ${adminEmails.length} admin(s)`) 
+        logMessage(`[WORKER] Processed due date reminder emails for ${adminEmails.length} admin(s)`)
       }
     }
   } catch (error) {
@@ -150,4 +174,7 @@ export async function processDueDateReminders() {
 
   await redis.set(REDIS_KEY, new Date().toISOString(), 'EX', 900)
   logMessage(`[WORKER] Due date check completed with ${totalFailures} failure(s); retry scheduled in 15 minutes`)
+  } finally {
+    await redis.del(REDIS_LOCK_KEY).catch(() => {})
+  }
 }

@@ -83,6 +83,13 @@ export async function PATCH(request: NextRequest) {
     return authResult
   }
 
+  const rateLimitResult = await rateLimit(request, {
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Too many settings updates. Please wait a moment.',
+  }, 'settings-update', authResult.id)
+  if (rateLimitResult) return rateLimitResult
+
   try {
     const body = await request.json()
 
@@ -180,14 +187,23 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
-    if (brandingLogoPath !== undefined && brandingLogoPath !== null && typeof brandingLogoPath !== 'string') {
+    const validBrandingPathRe = /^\/api\/branding\/[a-zA-Z0-9._-]+(?:\?[a-zA-Z0-9=&_-]*)?$/
+    if (
+      brandingLogoPath !== undefined &&
+      brandingLogoPath !== null &&
+      (typeof brandingLogoPath !== 'string' || !validBrandingPathRe.test(brandingLogoPath))
+    ) {
       return NextResponse.json(
         { error: settingsMessages.invalidBrandingLogoPath || 'Invalid branding logo path.' },
         { status: 400 }
       )
     }
 
-    if (brandingFaviconPath !== undefined && brandingFaviconPath !== null && typeof brandingFaviconPath !== 'string') {
+    if (
+      brandingFaviconPath !== undefined &&
+      brandingFaviconPath !== null &&
+      (typeof brandingFaviconPath !== 'string' || !validBrandingPathRe.test(brandingFaviconPath))
+    ) {
       return NextResponse.json(
         { error: settingsMessages.invalidBrandingFaviconPath || 'Invalid branding favicon path.' },
         { status: 400 }
@@ -424,7 +440,7 @@ export async function PATCH(request: NextRequest) {
       brandingFaviconPath,
       emailHeaderStyle,
       smtpServer,
-      smtpPort: smtpPort ? parseInt(smtpPort, 10) : null,
+      smtpPort: smtpPort !== undefined ? (smtpPort ? parseInt(smtpPort, 10) : null) : undefined,
       smtpUsername,
       smtpFromAddress,
       smtpSecure,
@@ -445,7 +461,7 @@ export async function PATCH(request: NextRequest) {
       autoApproveProject,
       adminNotificationSchedule,
       adminNotificationTime,
-      adminNotificationDay: adminNotificationDay !== undefined ? adminNotificationDay : null,
+      adminNotificationDay: adminNotificationDay !== undefined ? adminNotificationDay : undefined,
       defaultUsePreviewForApprovedPlayback,
       defaultAllowClientAssetUpload,
       defaultAllowReverseShare,

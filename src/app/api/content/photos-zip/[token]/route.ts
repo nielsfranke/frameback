@@ -83,7 +83,7 @@ export async function GET(
 
     const project = await prisma.project.findUnique({
       where: { id: projectId },
-      select: { id: true, title: true, status: true },
+      select: { id: true, title: true, status: true, allowPhotoDownload: true },
     })
 
     if (!project) {
@@ -91,7 +91,7 @@ export async function GET(
     }
 
     if (tokenData.isAdmin !== true) {
-      if (project.status === 'ARCHIVED') {
+      if (project.status === 'ARCHIVED' || !project.allowPhotoDownload) {
         return NextResponse.json({ error: photoMessages.accessDenied || 'Access denied' }, { status: 403 })
       }
       if (await isShareAccessRevoked({ sessionId, projectId, issuedAtMs: tokenData.createdAt })) {
@@ -182,7 +182,9 @@ export async function GET(
       archive.append(lazyDownloadFile(photo.storagePath), { name: entryName })
     }
 
-    void archive.finalize()
+    archive.finalize().catch((err) => {
+      logError('Photo ZIP finalize error:', err)
+    })
 
     const readableStream = Readable.toWeb(archive as any) as ReadableStream
 

@@ -97,7 +97,8 @@ export default function CommentAttachmentButton({
   const { startUpload: startS3Upload, abortUpload: abortS3Upload } = useS3MultipartUpload()
   const storageProvider = useStorageProvider()
 
-  const allDone = items.length > 0 && items.every((i) => i.status === 'completed' || i.status === 'error')
+  const hasCompleted = items.some((i) => i.status === 'completed')
+  const allDone = hasCompleted && items.every((i) => i.status === 'completed' || i.status === 'error')
   const hasFiles = items.length > 0
   const atLimit = items.length >= MAX_FILES
 

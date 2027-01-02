@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/db'
 import { requireApiAdmin } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
@@ -57,21 +58,30 @@ export async function PATCH(request: NextRequest) {
       )
     }
 
-    // Update each video through adminUpdateVersion to keep VideoGroup and version invariants intact
+    // Update all videos atomically in ONE transaction so a VERSION_CONFLICT on item N
+    // rolls back items 1..N-1 instead of splitting version groups in half.
     const trimmedName = name.trim()
     const uniqueIds = Array.from(new Set(videoIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
     let updatedCount = 0
-    for (const id of uniqueIds) {
-      try {
-        await adminUpdateVersion({ videoId: id, name: trimmedName })
-        updatedCount++
-      } catch (err) {
-        if (err instanceof ReviewError && err.code === 'VIDEO_NOT_FOUND') continue
-        if (err instanceof ReviewError && err.code === 'VERSION_CONFLICT') {
-          return NextResponse.json({ error: err.message }, { status: 409 })
+    try {
+      updatedCount = await prisma.$transaction(async (tx) => {
+        let count = 0
+        for (const id of uniqueIds) {
+          try {
+            await adminUpdateVersion({ videoId: id, name: trimmedName }, tx)
+            count++
+          } catch (err) {
+            if (err instanceof ReviewError && err.code === 'VIDEO_NOT_FOUND') continue
+            throw err
+          }
         }
-        throw err
+        return count
+      })
+    } catch (err) {
+      if (err instanceof ReviewError && err.code === 'VERSION_CONFLICT') {
+        return NextResponse.json({ error: err.message }, { status: 409 })
       }
+      throw err
     }
 
     return NextResponse.json({

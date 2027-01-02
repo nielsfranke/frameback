@@ -6,9 +6,13 @@ vi.hoisted(() => {
 
 import { resolveSingleUploadTarget } from '@/lib/s3-upload-auth'
 import { validateAndSanitizeWatermarkText } from '@/lib/ffmpeg'
-import { sanitizeFilename, validateAssetFile } from '@/lib/file-validation'
+import { sanitizeFilename, validateAssetFile, validateUploadedFile } from '@/lib/file-validation'
 import { getFilePath } from '@/lib/storage'
 import { viewerCookieName } from '@/lib/comment-ownership'
+import { replacePlaceholders } from '@/lib/email-template-system'
+import { processTemplateContent, processButtonSyntax, sanitizeSubjectValues, getEmailBrand } from '@/lib/email'
+import { isBlockedSsrfHost, isSafePushEndpoint, notificationUrlSchema } from '@/lib/validation'
+import { generateICalFeed } from '@/lib/ical'
 
 describe('Paket 1: resolveSingleUploadTarget', () => {
   it('accepts exactly one target identifier', () => {
@@ -84,5 +88,98 @@ describe('Paket 3: file-validation and storage path guards', () => {
     expect(() => getFilePath('projects/%2e%2e/secret')).toThrow()
     expect(() => getFilePath('.tus-tmp/abc')).toThrow()
     expect(getFilePath('projects/p1/video_100%25.mp4')).toContain('projects/p1/video_100%25.mp4')
+  })
+})
+
+describe('Paket A: file-type v22 MIME compatibility', () => {
+  it('accepts file-type v22 MIME types for video and asset formats', () => {
+    expect(validateUploadedFile('clip.mkv', 'video/matroska', 1024).valid).toBe(true)
+    expect(validateUploadedFile('clip.avi', 'video/vnd.avi', 1024).valid).toBe(true)
+    expect(validateAssetFile('clip.mkv', 'video/matroska', 'video').valid).toBe(true)
+    expect(validateAssetFile('clip.mxf', 'application/mxf', 'video').valid).toBe(true)
+    expect(validateAssetFile('voice.m4a', 'audio/x-m4a', 'audio').valid).toBe(true)
+    expect(validateAssetFile('track.wma', 'audio/x-ms-asf', 'audio').valid).toBe(true)
+    expect(validateAssetFile('logo.eps', 'application/eps', 'image').valid).toBe(true)
+    expect(validateAssetFile('brief.doc', 'application/x-cfb', 'document').valid).toBe(true)
+  })
+})
+
+describe('Paket A: Email injection, $-pattern corruption & subject sanitization', () => {
+  it('replaces placeholders in a single pass without expanding secondary tokens or $-patterns', () => {
+    const out = replacePlaceholders('Comment: {{COMMENT_CONTENT}} | Pass: {{PASSWORD}}', {
+      '{{COMMENT_CONTENT}}': 'Look at {{PASSWORD}}',
+      '{{PASSWORD}}': 'p$&a$$w$0rd',
+    })
+    expect(out).toBe('Comment: Look at {{PASSWORD}} | Pass: p$&a$$w$0rd')
+  })
+
+  it('blocks {{BUTTON:...}} injection from user comments and blocks javascript: URLs', () => {
+    const brand = getEmailBrand('blue')
+    const template = '<p>{{COMMENT_CONTENT}}</p>{{BUTTON:Open:{{SHARE_URL}}}}'
+    const html = processTemplateContent(
+      template,
+      {
+        '{{COMMENT_CONTENT}}': 'Click {{BUTTON:Reset:https://evil.example}} now',
+        '{{SHARE_URL}}': 'https://review.example.com/share/abc',
+      },
+      brand
+    )
+    expect(html).not.toContain('href="https://evil.example"')
+    expect(html).toContain('href="https://review.example.com/share/abc"')
+
+    const jsButton = processButtonSyntax('{{BUTTON:Click:javascript:alert(1)}}', brand)
+    expect(jsButton).not.toContain('javascript:')
+    expect(jsButton).toContain('href="#"')
+  })
+
+  it('preserves &, quotes in subject values while stripping CRLF', () => {
+    const sanitized = sanitizeSubjectValues({
+      '{{PROJECT_TITLE}}': "Müller & Söhne's \"Cut\"\r\nBcc: evil@example.com",
+    })
+    expect(sanitized['{{PROJECT_TITLE}}']).toBe('Müller & Söhne\'s "Cut" Bcc: evil@example.com')
+  })
+})
+
+describe('Paket A: SSRF host & push endpoint validation', () => {
+  it('blocks metadata IPs including IPv4-mapped IPv6 and integer encodings', () => {
+    expect(isBlockedSsrfHost('169.254.169.254')).toBe(true)
+    expect(isBlockedSsrfHost('[::ffff:169.254.169.254]')).toBe(true)
+    expect(isBlockedSsrfHost('[::ffff:a9fe:a9fe]')).toBe(true)
+    expect(isBlockedSsrfHost('2852039166')).toBe(true)
+    expect(isBlockedSsrfHost('100.100.100.200')).toBe(true)
+    expect(isBlockedSsrfHost('fd00:ec2::254')).toBe(true)
+    // Self-hosted LAN notification servers stay allowed for Gotify/NTFY
+    expect(notificationUrlSchema.safeParse('http://192.168.1.10:8080').success).toBe(true)
+    expect(notificationUrlSchema.safeParse('http://[::ffff:169.254.169.254]/latest').success).toBe(false)
+  })
+
+  it('requires public HTTPS endpoints for Web Push subscriptions', () => {
+    expect(isSafePushEndpoint('https://fcm.googleapis.com/fcm/send/abc123')).toBe(true)
+    expect(isSafePushEndpoint('http://fcm.googleapis.com/fcm/send/abc123')).toBe(false)
+    expect(isSafePushEndpoint('https://127.0.0.1/push')).toBe(false)
+    expect(isSafePushEndpoint('https://192.168.1.5/push')).toBe(false)
+    expect(isSafePushEndpoint('https://169.254.169.254/latest')).toBe(false)
+    expect(isSafePushEndpoint('https://[::ffff:169.254.169.254]/latest')).toBe(false)
+  })
+})
+
+describe('Paket B: iCal feed escaping & UTC DTEND', () => {
+  it('escapes CR/LF in titles and advances DTEND by 1 UTC day', () => {
+    const ics = generateICalFeed(
+      [
+        {
+          id: 'p1',
+          title: 'Line1\r\nSUMMARY:Injected',
+          dueDate: new Date('2026-03-28T00:00:00.000Z'),
+          status: 'IN_REVIEW',
+          updatedAt: new Date('2026-03-20T12:00:00.000Z'),
+        },
+      ],
+      'https://frameback.example.com'
+    )
+    expect(ics).toContain('SUMMARY:Line1\\nSUMMARY:Injected')
+    expect(ics).not.toContain('\r\nSUMMARY:Injected')
+    expect(ics).toContain('DTSTART;VALUE=DATE:20260328')
+    expect(ics).toContain('DTEND;VALUE=DATE:20260329')
   })
 })

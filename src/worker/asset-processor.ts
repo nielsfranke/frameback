@@ -2,6 +2,7 @@ import { Job, UnrecoverableError } from 'bullmq'
 import { prisma } from '../lib/db'
 import { downloadFile, deleteFile } from '../lib/storage'
 import { ALLOWED_ASSET_TYPES } from '../lib/file-validation'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
@@ -33,8 +34,8 @@ export async function processAsset(job: Job<AssetProcessingJob>) {
 
   trackJob(assetId)
   try {
-    // Download asset to temp location
-    tempFilePath = path.join(TEMP_DIR, `${assetId}-asset`)
+    // Download asset to unique per-attempt temp location
+    tempFilePath = path.join(TEMP_DIR, `${assetId}-${randomUUID()}-asset`)
 
     if (DEBUG) {
       logMessage(`[WORKER DEBUG] Downloading asset from: ${storagePath}`)

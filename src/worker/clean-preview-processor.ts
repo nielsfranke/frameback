@@ -7,6 +7,7 @@ import { downloadFile, uploadFile } from '../lib/storage'
 import { CleanPreviewJob } from '../lib/queue'
 import { calculateOutputDimensions, RESOLUTION_PRESETS } from './video-processor-helpers'
 import { TEMP_DIR, trackJob, untrackJob } from './cleanup'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
@@ -52,8 +53,9 @@ async function processCleanPreview(job: Job<CleanPreviewJob>): Promise<void> {
       return
     }
 
-    // Download original file to temp location
-    const tempInputPath = path.join(TEMP_DIR, `${videoId}-clean-original`)
+    // Download original file to unique per-attempt temp location
+    const attemptId = randomUUID()
+    const tempInputPath = path.join(TEMP_DIR, `${videoId}-${attemptId}-clean-original`)
     tempFiles.input = tempInputPath
 
     debugLog('Downloading original file from:', originalStoragePath)
@@ -71,8 +73,8 @@ async function processCleanPreview(job: Job<CleanPreviewJob>): Promise<void> {
     const dimensions = calculateOutputDimensions(metadata, resolution)
     debugLog('Output dimensions:', dimensions)
 
-    // Generate temp output path
-    const tempOutputPath = path.join(TEMP_DIR, `${videoId}-clean-${resolution}.mp4`)
+    // Generate unique per-attempt temp output path
+    const tempOutputPath = path.join(TEMP_DIR, `${videoId}-${attemptId}-clean-${resolution}.mp4`)
     tempFiles.output = tempOutputPath
 
     // Transcode WITHOUT watermark (watermarkText = undefined)
@@ -85,9 +87,11 @@ async function processCleanPreview(job: Job<CleanPreviewJob>): Promise<void> {
       height: dimensions.height,
       watermarkText: undefined, // No watermark for clean preview!
       applyLut: video.project?.applyPreviewLut ?? true,
-      onProgress: async (progress) => {
-        await job.updateProgress(progress * 100)
+      onProgress: (progress) => {
         debugLog(`Transcode progress: ${(progress * 100).toFixed(1)}%`)
+        void job.updateProgress(Math.round(progress * 100)).catch(() => {
+          // Non-fatal: never allow a Redis hiccup during progress reporting to crash the worker
+        })
       }
     })
 
@@ -153,6 +157,8 @@ export function createCleanPreviewWorker() {
     {
       connection: getRedisForQueue(),
       concurrency: cpuAllocation.cleanPreviewConcurrency,
+      lockDuration: 600_000,
+      stalledInterval: 60_000,
     }
   )
 }

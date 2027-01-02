@@ -22,9 +22,13 @@ export default function PrivacyBanner({ customText, slug, shareToken }: PrivacyB
   const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
-    const stored = localStorage.getItem(PRIVACY_STORAGE_KEY)
-    // Show banner only if user hasn't made a choice yet
-    setDismissed(stored === 'true' || stored === 'declined')
+    try {
+      const stored = localStorage.getItem(PRIVACY_STORAGE_KEY)
+      // Show banner only if user hasn't made a choice yet
+      setDismissed(stored === 'true' || stored === 'declined')
+    } catch {
+      setDismissed(false)
+    }
   }, [])
 
   const sendConsent = (consent: boolean) => {
@@ -43,13 +47,13 @@ export default function PrivacyBanner({ customText, slug, shareToken }: PrivacyB
   }
 
   const handleAccept = () => {
-    localStorage.setItem(PRIVACY_STORAGE_KEY, 'true')
+    try { localStorage.setItem(PRIVACY_STORAGE_KEY, 'true') } catch {}
     sendConsent(true)
     setDismissed(true)
   }
 
   const handleDecline = () => {
-    localStorage.setItem(PRIVACY_STORAGE_KEY, 'declined')
+    try { localStorage.setItem(PRIVACY_STORAGE_KEY, 'declined') } catch {}
     sendConsent(false)
     setDismissed(true)
   }
@@ -59,7 +63,7 @@ export default function PrivacyBanner({ customText, slug, shareToken }: PrivacyB
   const disclosureText = customText || t('defaultDisclosureText')
 
   return (
-    <div role="region" aria-label={t('title')} className="fixed bottom-0 inset-x-0 z-[60] p-3 sm:p-4">
+    <div role="region" aria-label={t('title')} className="fixed bottom-0 inset-x-0 z-40 p-3 sm:p-4">
       <div className="max-w-2xl mx-auto bg-card border border-border rounded-xl shadow-lg">
         <div className="px-4 py-3 sm:px-5 sm:py-4">
           {/* Header row */}

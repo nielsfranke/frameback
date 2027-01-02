@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getFilePath } from '@/lib/storage'
+import { getFilePath, isS3Mode } from '@/lib/storage'
+import { s3DownloadFile, s3FileExists } from '@/lib/s3-storage'
+import { LOGO_BUBBLE_PATH, LOGO_CORNERS_PATH } from '@/lib/app-brand'
 import { prisma } from '@/lib/db'
 import fs from 'fs/promises'
 import sharp from 'sharp'
@@ -29,16 +31,37 @@ const ACCENT_COLOR_HEX: Record<string, string> = {
 }
 
 /**
- * Generate default logo SVG with accent color
- * Simplified version for email (no CSS variables, light mode only)
+ * Generate default Frameback logo SVG with accent color for email clients (no CSS variables)
  */
 function buildDefaultLogoSvg(accentHex: string, size: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#000000"/>
-  <rect x="7" y="16" width="38" height="32" rx="9" fill="${accentHex}"/>
-  <rect x="39" y="24" width="12" height="16" rx="5" fill="#000000"/>
-  <path d="M57 24C55.5 22.2 52.5 22.2 51 24L46.5 30C44.5 31.8 44.5 32.2 46.5 34L51 40C52.5 41.8 55.5 41.8 57 40C54.5 34 54.5 30 57 24Z" fill="#ffffff"/>
+  <rect width="64" height="64" rx="14" fill="#0f1012"/>
+  <g transform="translate(6.4 6.4) scale(0.8)">
+    <path d="${LOGO_CORNERS_PATH}" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="square"/>
+    <path d="${LOGO_BUBBLE_PATH}" fill="${accentHex}"/>
+  </g>
 </svg>`
+}
+
+async function readCustomLogoSvg(): Promise<Buffer | null> {
+  if (isS3Mode()) {
+    try {
+      if (!(await s3FileExists(STORAGE_PATH))) return null
+      const stream = await s3DownloadFile(STORAGE_PATH)
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      return Buffer.concat(chunks)
+    } catch {
+      return null
+    }
+  }
+  try {
+    return await fs.readFile(getFilePath(STORAGE_PATH))
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -51,40 +74,45 @@ export async function GET() {
   const settingsMessages = messages?.settings || {}
 
   try {
-    const customLogoPath = getFilePath(STORAGE_PATH)
-    let hasCustomLogo = false
-    try {
-      await fs.access(customLogoPath)
-      hasCustomLogo = true
-    } catch {
-      // File doesn't exist
-    }
-    
-    if (hasCustomLogo) {
-      const pngPath = getFilePath(CACHE_PATH)
+    if (!isS3Mode()) {
+      const customLogoPath = getFilePath(STORAGE_PATH)
+      let hasCustomLogo = false
       try {
-        const cachedPng = await fs.readFile(pngPath)
-        return new NextResponse(new Uint8Array(cachedPng), {
-          status: 200,
-          headers: {
-            'Content-Type': 'image/png',
-            'Cache-Control': 'public, max-age=3600, must-revalidate',
-          },
-        })
+        await fs.access(customLogoPath)
+        hasCustomLogo = true
       } catch {
-        // No cached PNG
+        // File doesn't exist
       }
+      if (hasCustomLogo) {
+        const pngPath = getFilePath(CACHE_PATH)
+        try {
+          const cachedPng = await fs.readFile(pngPath)
+          return new NextResponse(new Uint8Array(cachedPng), {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Cache-Control': 'public, max-age=3600, must-revalidate',
+            },
+          })
+        } catch {
+          // No cached PNG
+        }
+      }
+    }
 
-      const svgData = await fs.readFile(customLogoPath)
-      const pngBuffer = await sharp(svgData)
+    const customSvgData = await readCustomLogoSvg()
+    if (customSvgData) {
+      const pngBuffer = await sharp(customSvgData)
         .resize({ height: 88, withoutEnlargement: false })
         .png()
         .toBuffer()
 
-      try {
-        await fs.writeFile(pngPath, pngBuffer)
-      } catch {
-        // Ignore cache write errors
+      if (!isS3Mode()) {
+        try {
+          await fs.writeFile(getFilePath(CACHE_PATH), pngBuffer)
+        } catch {
+          // Ignore cache write errors
+        }
       }
 
       return new NextResponse(new Uint8Array(pngBuffer), {

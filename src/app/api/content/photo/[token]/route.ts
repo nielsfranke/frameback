@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
-import { downloadFile, sanitizeFilenameForHeader, isS3Mode } from '@/lib/storage'
+import { downloadFile, getFilePath, sanitizeFilenameForHeader, isS3Mode } from '@/lib/storage'
+import { existsSync } from 'fs'
 import { s3GetPresignedDownloadUrl, s3GetPresignedStreamUrl } from '@/lib/s3-storage'
 import { rateLimit } from '@/lib/rate-limit'
 import { verifyAlbumAccessToken, trackPhotoDownload } from '@/lib/photo-access'
@@ -129,6 +130,11 @@ export async function GET(
         status: 302,
         headers: { 'Cache-Control': 'no-store' },
       })
+    }
+
+    const fullPath = getFilePath(filePath)
+    if (!existsSync(fullPath)) {
+      return NextResponse.json({ error: photoMessages.photoNotFound || 'Photo not found' }, { status: 404 })
     }
 
     const fileStream = await downloadFile(filePath)

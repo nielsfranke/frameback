@@ -4,7 +4,8 @@ import { Suspense, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useFormatter, useNow, useTranslations } from 'next-intl'
-import { Archive, ArchiveRestore, CheckCheck, CircleCheck, Eye, Folder, FolderInput, FolderPlus, Link2, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Video, X } from 'lucide-react'
+import { Archive, ArchiveRestore, CheckCheck, CircleCheck, Eye, Folder, FolderInput, FolderPlus, Link2, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Video, X } from 'lucide-react'
+import { apiFetch } from '@/lib/api-client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useStudioData } from './StudioData'
@@ -23,7 +24,25 @@ type Sort = 'activity' | 'name' | 'due'
 
 function Progress({ p }: { p: StudioProject }) {
   const t = useTranslations('studio')
-  if (p.videos === 0) return <span className="text-[12.5px] text-muted-foreground">{t('noVideos')}</span>
+  const tp = useTranslations('studio.project')
+  if (p.videos === 0) {
+    if (p.processing > 0) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] text-primary">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          {tp('processing')} ({p.processing})
+        </span>
+      )
+    }
+    if (p.failed > 0) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-destructive">
+          {tp('failed')} ({p.failed})
+        </span>
+      )
+    }
+    return <span className="text-[12.5px] text-muted-foreground">{t('noVideos')}</span>
+  }
   const seg = (n: number, cls: string) => (n ? <i className={`block ${cls}`} style={{ width: `${(n / p.videos) * 100}%` }} /> : null)
   const parts = [t('approvedOf', { done: p.approved, total: p.videos })]
   if (p.changes) parts.push(t('withChanges', { n: p.changes }))
@@ -126,7 +145,13 @@ export function Row({ p, view, selected = false, selection = [], onToggle, onMov
           { label: t('open'), icon: <Eye className="h-4 w-4" />, onSelect: open },
           { label: t('moveTo'), icon: <FolderInput className="h-4 w-4" />, onSelect: () => onMove([p.id]) },
           { label: t('copyLink'), icon: <Link2 className="h-4 w-4" />, onSelect: async () => {
-            try { await navigator.clipboard.writeText(`${window.location.origin}/share/${p.slug}`); toast(t('linkCopied')) } catch { toast(t('actionFailed')) }
+            try {
+              const r = await apiFetch(`/api/share/url?slug=${encodeURIComponent(p.slug)}`)
+              const d = r.ok ? await r.json().catch(() => null) : null
+              const url = d?.url || `${window.location.origin}/share/${p.slug}`
+              await navigator.clipboard.writeText(url)
+              toast(t('linkCopied'))
+            } catch { toast(t('actionFailed')) }
           } },
           ...(p.videos > p.approved && !p.archived
             ? [{ label: t('approveProject'), icon: <CheckCheck className="h-4 w-4" />, onSelect: () => setApproving(true), separatorBefore: true }]

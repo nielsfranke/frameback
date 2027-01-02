@@ -12,8 +12,8 @@ export function generateICalFeed(projects: CalendarProject[], domain: string): s
   const events = projects.map(project => {
     const date = new Date(project.dueDate)
     const dtstart = formatICalDate(date)
-    const nextDay = new Date(date)
-    nextDay.setDate(nextDay.getDate() + 1)
+    const nextDay = new Date(date.getTime())
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1)
     const dtend = formatICalDate(nextDay)
     const dtstamp = formatICalDateTime(new Date(project.updatedAt))
     const lastModified = dtstamp
@@ -72,5 +72,5 @@ function escapeICalText(text: string): string {
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
-    .replace(/\n/g, '\\n')
+    .replace(/\r\n|\r|\n/g, '\\n')
 }

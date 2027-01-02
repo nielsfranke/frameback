@@ -25,11 +25,14 @@ export function getRedis(): IORedis {
     maxRetriesPerRequest: 3,
     enableReadyCheck: true,
     retryStrategy: (times) => {
-      if (times > 3) {
-        logError('Redis connection failed after 3 retries')
-        return null
+      if (process.env.NEXT_PHASE === 'phase-production-build') {
+        return null // Don't retry during build
       }
-      return Math.min(times * 100, 3000)
+      if (times % 10 === 0) {
+        logError(`Redis connection retry #${times}, continuing with backoff`)
+      }
+      // Never return null at runtime so Redis recovers automatically after brief restarts/blips
+      return Math.min(times * 200, 5000)
     }
   })
 

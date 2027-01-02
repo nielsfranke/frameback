@@ -4,6 +4,7 @@ import { requireApiAdmin } from '@/lib/auth'
 import { NOTIFICATION_EVENT_TYPES } from '@/lib/external-notifications/constants'
 import { rateLimit } from '@/lib/rate-limit'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
+import { isSafePushEndpoint } from '@/lib/validation'
 import { logError } from '@/lib/logging'
 
 
@@ -87,10 +88,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Validate endpoint URL
-    try {
-      new URL(endpoint)
-    } catch {
+    // Validate endpoint URL (HTTPS only, blocks private/loopback/metadata IPs to prevent SSRF)
+    if (typeof endpoint !== 'string' || !isSafePushEndpoint(endpoint)) {
       return NextResponse.json(
         { error: webPushMessages.invalidEndpointUrl || 'Invalid endpoint URL' },
         { status: 400 }
@@ -98,9 +97,15 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate subscribedEvents
+    if (subscribedEvents !== undefined && !Array.isArray(subscribedEvents)) {
+      return NextResponse.json(
+        { error: 'subscribedEvents must be an array' },
+        { status: 400 }
+      )
+    }
     const events = subscribedEvents || [...NOTIFICATION_EVENT_TYPES]
-    const validEvents = events.filter((e: string) =>
-      NOTIFICATION_EVENT_TYPES.includes(e as typeof NOTIFICATION_EVENT_TYPES[number])
+    const validEvents = events.filter((e: unknown): e is string =>
+      typeof e === 'string' && NOTIFICATION_EVENT_TYPES.includes(e as typeof NOTIFICATION_EVENT_TYPES[number])
     )
 
     const userAgent = request.headers.get('user-agent') || undefined
@@ -203,8 +208,14 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (subscribedEvents !== undefined) {
-      const validEvents = subscribedEvents.filter((e: string) =>
-        NOTIFICATION_EVENT_TYPES.includes(e as typeof NOTIFICATION_EVENT_TYPES[number])
+      if (!Array.isArray(subscribedEvents)) {
+        return NextResponse.json(
+          { error: 'subscribedEvents must be an array' },
+          { status: 400 }
+        )
+      }
+      const validEvents = subscribedEvents.filter((e: unknown): e is string =>
+        typeof e === 'string' && NOTIFICATION_EVENT_TYPES.includes(e as typeof NOTIFICATION_EVENT_TYPES[number])
       )
       updateData.subscribedEvents = validEvents
     }

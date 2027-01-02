@@ -165,7 +165,10 @@ export async function isShareAccessRevoked(params: {
       if (kinds[i] === 'session') return true
       const revokedAtMs = parseInt(val, 10)
       if (!Number.isFinite(revokedAtMs)) return true
-      if (params.issuedAtMs === undefined || params.issuedAtMs < revokedAtMs) {
+      // JWT iat has 1-second resolution; compare whole seconds so a fresh token
+      // issued in the same second right after revocation is not falsely rejected.
+      const revokedSec = Math.floor(revokedAtMs / 1000)
+      if (params.issuedAtMs === undefined || Math.floor(params.issuedAtMs / 1000) < revokedSec) {
         return true
       }
     }
@@ -187,7 +190,7 @@ export async function isEmailSessionRevoked(email: string, issuedAtMs?: number):
     const revokedAtMs = parseInt(val, 10)
     if (!Number.isFinite(revokedAtMs)) return true
     if (issuedAtMs === undefined) return true
-    return issuedAtMs < revokedAtMs
+    return Math.floor(issuedAtMs / 1000) < Math.floor(revokedAtMs / 1000)
   } catch (error) {
     logError('[SESSION_INVALIDATION] Error checking email revocation:', error)
     return true // Fail closed

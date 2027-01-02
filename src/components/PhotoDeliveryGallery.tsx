@@ -76,11 +76,15 @@ export default function PhotoDeliveryGallery({
   const {
     albums,
     albumsLoading,
+    albumsError,
+    retryAlbums,
     selectedAlbum,
     setSelectedAlbum,
     photos,
     totalPhotos,
     photosLoading,
+    photosError,
+    retryPhotos,
     sentinelRef,
     loadMore,
     buildPhotoUrl,
@@ -330,15 +334,37 @@ export default function PhotoDeliveryGallery({
 
       {/* Grid: at least a viewport tall so switching to a shorter album never drags the cover back into view */}
       <section aria-label={selectedAlbum?.name ?? title} className="min-h-svh px-1.5 py-1.5 sm:px-6 sm:py-6 lg:px-10">
-        {albumsLoading || photosLoading || (visibleAlbums.length > 0 && !selectedAlbum) ? (
+        {albumsLoading || photosLoading || (!albumsError && visibleAlbums.length > 0 && !selectedAlbum) ? (
           <div className="flex justify-center py-24">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : albumsError ? (
+          <div role="alert" className="flex flex-col items-center justify-center gap-3 py-24 text-center text-sm text-muted-foreground">
+            <p>{tc('error')}</p>
+            <button
+              type="button"
+              onClick={() => void retryAlbums()}
+              className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              {tc('retry')}
+            </button>
           </div>
         ) : visibleAlbums.length === 0 ? (
           <p className="py-24 text-center text-sm text-muted-foreground">
             {/* Without album access (guests on a link that hides photos from them) nothing will show up later */}
             {projectId ? t('galleryEmpty') : t('noPhotosFound')}
           </p>
+        ) : photosError && photos.length === 0 ? (
+          <div role="alert" className="flex flex-col items-center justify-center gap-3 py-24 text-center text-sm text-muted-foreground">
+            <p>{tc('error')}</p>
+            <button
+              type="button"
+              onClick={() => retryPhotos()}
+              className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              {tc('retry')}
+            </button>
+          </div>
         ) : photos.length === 0 ? (
           <p className="py-24 text-center text-sm text-muted-foreground">{t('noPhotosYet')}</p>
         ) : (
@@ -352,9 +378,22 @@ export default function PhotoDeliveryGallery({
               onDownloadPhoto={downloadPhoto}
             />
             {photos.length < totalPhotos && (
-              <div ref={sentinelRef} className="flex justify-center py-10">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-              </div>
+              photosError ? (
+                <div role="alert" className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-muted-foreground">
+                  <p>{tc('error')}</p>
+                  <button
+                    type="button"
+                    onClick={() => retryPhotos()}
+                    className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+                  >
+                    {tc('retry')}
+                  </button>
+                </div>
+              ) : (
+                <div ref={sentinelRef} className="flex justify-center py-10">
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                </div>
+              )
             )}
           </>
         )}

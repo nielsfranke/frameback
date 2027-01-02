@@ -19,8 +19,13 @@ function cleanupTusDirectory(dir: string) {
     const now = Date.now()
 
     for (const file of files) {
+      // Sidecar files (.json/.info) are removed alongside their parent below
+      if (file.endsWith('.json') || file.endsWith('.info')) {
+        continue
+      }
       try {
         const filePath = path.join(dir, file)
+        if (!fs.existsSync(filePath)) continue
         const stats = fs.statSync(filePath)
 
         if (!stats.isFile()) {
@@ -65,26 +70,36 @@ export async function cleanupOrphanedUploads() {
  */
 export async function cleanupStuckUploads() {
   try {
-    const cutoffDate = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const uploadCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const processingCutoff = new Date(Date.now() - 6 * 60 * 60 * 1000)
 
-    const stuckVideos = await prisma.video.findMany({
+    const stuckUploading = await prisma.video.updateMany({
       where: {
         status: 'UPLOADING',
-        createdAt: {
-          lt: cutoffDate
-        }
-      }
+        createdAt: { lt: uploadCutoff },
+      },
+      data: {
+        status: 'ERROR',
+        processingError: 'Upload timed out before completion',
+      },
     })
-
-    if (stuckVideos.length === 0) {
-      return
+    if (stuckUploading.count > 0) {
+      logMessage(`[Upload Cleanup] Marked ${stuckUploading.count} stuck UPLOADING video(s) as ERROR`)
     }
 
-    for (const video of stuckVideos) {
-      await prisma.video.update({
-        where: { id: video.id },
-        data: { status: 'ERROR' }
-      })
+    // Recover videos permanently stuck in PROCESSING (e.g. worker OOM/SIGKILL or Redis reset)
+    const stuckProcessing = await prisma.video.updateMany({
+      where: {
+        status: 'PROCESSING',
+        updatedAt: { lt: processingCutoff },
+      },
+      data: {
+        status: 'ERROR',
+        processingError: 'Video processing timed out or was interrupted; please retry processing',
+      },
+    })
+    if (stuckProcessing.count > 0) {
+      logMessage(`[Upload Cleanup] Marked ${stuckProcessing.count} stuck PROCESSING video(s) as ERROR`)
     }
   } catch (error) {
     logError('[Upload Cleanup] Error during stuck upload cleanup:', error)

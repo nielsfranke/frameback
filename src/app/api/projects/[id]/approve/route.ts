@@ -178,15 +178,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const autoApprove = await getAutoApproveProject()
 
+    let projectAutoApproved = false
     if (allApproved && autoApprove) {
-      await prisma.project.update({
-        where: { id: projectId },
+      // Atomic conditional transition: only transition from IN_REVIEW so concurrent approvals
+      // cannot trigger duplicate "project approved" emails or reactivate ARCHIVED projects.
+      const transitioned = await prisma.project.updateMany({
+        where: { id: projectId, status: 'IN_REVIEW' },
         data: {
           status: 'APPROVED',
           approvedAt: new Date(),
           approvedVideoId: selectedVideoId, // Keep for backward compatibility
         },
       })
+      projectAutoApproved = transitioned.count > 0
+    }
+    if (projectAutoApproved) {
 
       // NOTE: Approval notifications are always sent immediately (see email sending code below)
       // They are NOT queued because approvals should notify clients right away

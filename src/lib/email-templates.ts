@@ -3,7 +3,7 @@
  * Clean, minimal, and easy to scan
  */
 
-import { escapeHtml, renderEmailButton, renderEmailShell, renderUnsubscribeSection, getEmailBrand, buildTimecodeDeepLink, buildAdminTimecodeDeepLink, renderTimecodePill } from './email'
+import { escapeHtml, renderEmailButton, renderEmailShell, renderUnsubscribeSection, getEmailBrand, buildTimecodeDeepLink, buildAdminTimecodeDeepLink, renderTimecodePill, sanitizeSubjectValues } from './email'
 import { getEmailTemplate, replacePlaceholders } from './email-template-system'
 import { processTemplateContent } from './email'
 import { loadEmailMessages } from './email-template-system'
@@ -134,9 +134,9 @@ export async function generateNotificationSummaryEmail(data: NotificationSummary
     </div>
   `
 
-  const unsubscribeSection = data.unsubscribeUrl ? renderUnsubscribeSection(data.unsubscribeUrl, brand) : ''
+  const unsubscribeSection = data.unsubscribeUrl ? renderUnsubscribeSection(data.unsubscribeUrl, brand, emailMessages) : ''
 
-  const template = await getEmailTemplate('CLIENT_ACTIVITY_SUMMARY')
+  const template = await getEmailTemplate('CLIENT_ACTIVITY_SUMMARY', data.locale || 'en')
   const placeholderValues: Record<string, string> = {
     '{{RECIPIENT_NAME}}': greeting,
     '{{PROJECT_TITLE}}': data.projectTitle,
@@ -148,7 +148,7 @@ export async function generateNotificationSummaryEmail(data: NotificationSummary
     '{{COMPANY_NAME}}': companyName,
   }
 
-  const subject = replacePlaceholders(template.subject, placeholderValues)
+  const subject = replacePlaceholders(template.subject, sanitizeSubjectValues(placeholderValues))
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand)
 
   const html = renderEmailShell({
@@ -216,7 +216,7 @@ export async function generateAdminSummaryEmail(data: AdminSummaryData): Promise
 
   const adminUrl = data.projects[0]?.shareUrl ? escapeHtml(data.projects[0].shareUrl.replace(/\/share\/[^/]+/, '/admin/projects')) : '#'
 
-  const template = await getEmailTemplate('ADMIN_ACTIVITY_SUMMARY')
+  const template = await getEmailTemplate('ADMIN_ACTIVITY_SUMMARY', data.locale || 'en')
   const placeholderValues: Record<string, string> = {
     '{{RECIPIENT_NAME}}': greeting,
     '{{SUMMARY_TEXT}}': `${totalComments} ${commentsWord} ${summaryMessages.across || 'across'} ${projectCount} ${projectsWord}`,
@@ -226,7 +226,7 @@ export async function generateAdminSummaryEmail(data: AdminSummaryData): Promise
     '{{COMPANY_NAME}}': companyName,
   }
 
-  const subject = replacePlaceholders(template.subject, placeholderValues)
+  const subject = replacePlaceholders(template.subject, sanitizeSubjectValues(placeholderValues))
   const bodyContent = processTemplateContent(template.bodyContent, placeholderValues, brand)
 
   const html = renderEmailShell({

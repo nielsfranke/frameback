@@ -7,7 +7,7 @@ import { formatDuration, formatFileSize } from '@/lib/utils'
 import { Button } from './ui/button'
 import { ReprocessModal } from './ReprocessModal'
 import { InlineEdit } from './InlineEdit'
-import { Trash2, CheckCircle2, XCircle, Pencil, Upload, Download, ChevronDown, ChevronUp, Eye, EyeOff, X } from 'lucide-react'
+import { Trash2, CheckCircle2, XCircle, Pencil, Upload, Download, ChevronDown, ChevronUp, Eye, EyeOff, RefreshCw, X } from 'lucide-react'
 import { apiPost, apiPatch, apiDelete, apiFetch } from '@/lib/api-client'
 import ReviewRequestControl from '@/components/ReviewRequestControl'
 import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
@@ -50,13 +50,20 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
     setVideos(initialVideos)
   }, [initialVideos])
 
-  // Recalculate expanded versions when videos change (but only if not showing all)
+  // Preserve user-expanded older versions across 5s polling updates; only reset when the set of video IDs changes
+  const videoIdSignature = initialVideos.map((v) => v.id).sort().join(',')
   useEffect(() => {
     if (!showAllVersions) {
       const sorted = [...initialVideos].sort((a, b) => b.version - a.version)
-      setExpandedVersions(new Set(sorted[0]?.id ? [sorted[0].id] : []))
+      setExpandedVersions((prev) => {
+        const validIds = new Set(initialVideos.map((v) => v.id))
+        const kept = [...prev].filter((id) => validIds.has(id))
+        if (kept.length > 0) return new Set(kept)
+        return new Set(sorted[0]?.id ? [sorted[0].id] : [])
+      })
     }
-  }, [initialVideos, showAllVersions])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoIdSignature, showAllVersions])
 
   const executeDelete = async (videoId: string) => {
     if (deletingId) return false
@@ -166,14 +173,15 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
 
   const reprocessVideo = async (videoId: string) => {
     setReprocessing(true)
+    setActionError(null)
     try {
       const video = videos.find(v => v.id === videoId)
       if (!video) return
 
       await apiPost(`/api/projects/${video.projectId}/reprocess`, { videoIds: [videoId] })
-
-    } catch (err) {
-      // Don't throw - we still want to save the label
+      onRefresh?.()
+    } catch {
+      setActionError(t('failedToUpdateName'))
     } finally {
       setReprocessing(false)
     }
@@ -349,18 +357,18 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                     {t('latest')}
                   </span>
                 )}
-                {(video.status === 'PROCESSING' || video.status === 'ERROR') && (
+                {(video.status === 'UPLOADING' || video.status === 'PROCESSING' || video.status === 'ERROR') && (
                   <span
                     className={`px-1.5 py-0.5 rounded text-xs font-medium flex items-center gap-1 flex-shrink-0 ${
-                      video.status === 'PROCESSING'
-                        ? 'bg-primary-visible text-primary border border-primary-visible'
-                        : 'bg-destructive-visible text-destructive border border-destructive-visible'
+                      video.status === 'ERROR'
+                        ? 'bg-destructive-visible text-destructive border border-destructive-visible'
+                        : 'bg-primary-visible text-primary border border-primary-visible'
                     }`}
                   >
-                    {video.status === 'PROCESSING' && (
+                    {(video.status === 'PROCESSING' || video.status === 'UPLOADING') && (
                       <div className="animate-spin rounded-full h-2.5 w-2.5 border-b-2 border-primary" />
                     )}
-                    {video.status}
+                    {video.status === 'ERROR' ? t('error') : t('processing')}
                   </span>
                 )}
                 {isAdmin && video.status === 'READY' && (
@@ -448,6 +456,19 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
                 aria-label={t('downloadVideo')}
               >
                 <Download className="w-3.5 h-3.5" />
+              </Button>
+            )}
+            {isAdmin && video.status === 'ERROR' && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-primary hover:bg-primary/10"
+                onClick={() => void reprocessVideo(video.id)}
+                disabled={reprocessing}
+                title={t('reprocess') || 'Retry'}
+                aria-label={t('reprocess') || 'Retry'}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${reprocessing ? 'animate-spin' : ''}`} />
               </Button>
             )}
             {isAdmin && (
@@ -553,7 +574,7 @@ export default function VideoList({ videos: initialVideos, isAdmin = true, onRef
       {actionError && (
         <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError(null)} aria-label={t('collapseVersion')} className="rounded p-0.5 hover:bg-destructive/15">
+          <button type="button" onClick={() => setActionError(null)} aria-label="Close" className="rounded p-0.5 hover:bg-destructive/15">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>

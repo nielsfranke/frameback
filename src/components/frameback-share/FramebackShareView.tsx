@@ -6,7 +6,7 @@
  * authentication, so password / OTP / guest gates stay unchanged.
  * Design: docs/redesign/PLAN.md §4 and prototype v2.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import {
   AlertTriangle, Check, ChevronDown, Clock, Download, FileText, Film, HelpCircle, Image as ImageIcon, Layers, Loader2, Lock, Pencil,
@@ -41,6 +41,7 @@ interface Props {
   defaultQuality: '720p' | '1080p' | '2160p'
   onRefresh: () => Promise<void> | void
   onOpenPhotos?: () => void
+  reverseShareAction?: ReactNode
 }
 
 interface Group { name: string; versions: ShareVideo[] } // versions: READY only, newest first
@@ -85,7 +86,7 @@ function download(url: string) {
 const fmtDate = (iso?: string | null, locale?: string) => !iso ? '' : new Date(iso).toLocaleDateString(locale || undefined)
 
 export default function FramebackShareView({
-  slug, project, shareToken, authenticatedName, reviewFlow, defaultQuality, onRefresh, onOpenPhotos,
+  slug, project, shareToken, authenticatedName, reviewFlow, defaultQuality, onRefresh, onOpenPhotos, reverseShareAction,
 }: Props) {
   const t = useTranslations('fbShare')
   const locale = useLocale()
@@ -137,8 +138,9 @@ export default function FramebackShareView({
   const [posters, setPosters] = useState<Record<string, string | null>>({})
   const [time, setTime] = useState(0)
 
-  // Deep-link support for ?t=<seconds> and ?comment=<id> (applied once on first ready load)
-  const deepLinkAppliedRef = useRef(false)
+  // Deep-link support for ?t=<seconds> and ?comment=<id> (applied independently once ready)
+  const deepLinkTimeAppliedRef = useRef(false)
+  const deepLinkCommentAppliedRef = useRef(false)
 
   // Stream URL per version. Re-requested when the approval changes (watermark vs clean file).
   useEffect(() => {
@@ -247,11 +249,17 @@ export default function FramebackShareView({
         cache: 'no-store',
         signal: controller.signal,
       })
-      if (res.ok && !controller.signal.aborted) setComments(await res.json())
-    } catch {
-      // ignore abort / transient errors
+      if (res.ok && !controller.signal.aborted) {
+        setComments(await res.json())
+      } else if (!res.ok && !controller.signal.aborted) {
+        setToast({ text: t('failed') })
+      }
+    } catch (err) {
+      if ((err as any)?.name !== 'AbortError' && !controller.signal.aborted) {
+        setToast({ text: t('failed') })
+      }
     }
-  }, [feedback, slug, shareToken])
+  }, [feedback, slug, shareToken, t])
   useEffect(() => {
     void loadComments()
     return () => { commentsAbortRef.current?.abort() }
@@ -407,25 +415,37 @@ export default function FramebackShareView({
     setTimeout(() => document.getElementById(`fbc-${c.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 30)
   }, [])
 
-  // Apply ?t= and ?comment= deep-links once the player URLs are ready
+  // Apply ?t= deep-link once player URLs are ready (Player queues seek until loadedmetadata)
   useEffect(() => {
-    if (!urlsReady || deepLinkAppliedRef.current || typeof window === 'undefined') return
-    deepLinkAppliedRef.current = true
-    const sp = new URL(window.location.href).searchParams
-    const commentParam = sp.get('comment')
-    const tParam = sp.get('t')
-    if (commentParam) {
-      setHighlight(commentParam)
-      setTab('comments')
-      setTimeout(() => document.getElementById(`fbc-${commentParam}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150)
-    }
+    if (!urlsReady || deepLinkTimeAppliedRef.current || typeof window === 'undefined') return
+    deepLinkTimeAppliedRef.current = true
+    const tParam = new URL(window.location.href).searchParams.get('t')
     if (tParam) {
       const secs = Number(tParam)
       if (Number.isFinite(secs) && secs >= 0) {
-        setTimeout(() => { player.current?.seek(secs) }, 120)
+        player.current?.seek(secs)
       }
     }
   }, [urlsReady])
+
+  // Apply ?comment= deep-link once comments have actually loaded into the DOM
+  useEffect(() => {
+    if (deepLinkCommentAppliedRef.current || typeof window === 'undefined') return
+    const commentParam = new URL(window.location.href).searchParams.get('comment')
+    if (!commentParam) {
+      deepLinkCommentAppliedRef.current = true
+      return
+    }
+    const exists = comments.some((c) => c.id === commentParam || (c.replies ?? []).some((r) => r.id === commentParam))
+    if (!exists) return
+    deepLinkCommentAppliedRef.current = true
+    setHighlight(commentParam)
+    setTab('comments')
+    const raf = requestAnimationFrame(() => {
+      document.getElementById(`fbc-${commentParam}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [comments])
 
   // ---- decisions ------------------------------------------------------------
   const canDecide = !!selected && !isOld && !project.isGuest && project.clientCanApprove !== false && status === 'ready'
@@ -576,6 +596,7 @@ export default function FramebackShareView({
         {(project.companyName || project.clientName) && <span className="truncate text-xs text-muted-foreground">{project.companyName || project.clientName}</span>}
       </div>
       <div className="ml-auto flex items-center gap-1">
+        {reverseShareAction}
         <Button variant="ghost" size="sm" aria-label={t('help')} onClick={() => setDialog('help')}><HelpCircle className="h-4 w-4 sm:mr-1.5" /><span className="hidden sm:inline">{t('help')}</span></Button>
         <LanguageToggle />
         <ThemeToggle />

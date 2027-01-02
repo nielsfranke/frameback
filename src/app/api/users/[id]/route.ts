@@ -85,6 +85,13 @@ export async function PATCH(
     return authResult
   }
 
+  const rateLimitResult = await rateLimit(request, {
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: usersMessages.tooManyRequestsSlowDown || 'Too many requests. Please slow down.'
+  }, 'user-update', authResult.id)
+  if (rateLimitResult) return rateLimitResult
+
   try {
     const { id } = await params
     const body = await request.json()
@@ -157,9 +164,16 @@ export async function PATCH(
 
     const newPassword = typeof password === 'string' ? password.trim() : ''
     const oldPasswordStr = typeof oldPassword === 'string' ? oldPassword : ''
-    const passwordValidation = validatePassword(newPassword)
 
-    if (passwordValidation.isValid) {
+    if (password !== undefined && newPassword.length > 0) {
+      const passwordValidation = validatePassword(newPassword)
+      if (!passwordValidation.isValid) {
+        return NextResponse.json(
+          { error: passwordValidation.errors[0] || 'Password does not meet security requirements' },
+          { status: 400 }
+        )
+      }
+
       const userWithPassword = await prisma.user.findUnique({
         where: { id },
         select: { password: true },
@@ -200,21 +214,15 @@ export async function PATCH(
     })
 
     // SECURITY: Handle session invalidation for sensitive changes
-    const currentUser = await getCurrentUserFromRequest(request)
     let securityMessage = ''
 
     if (passwordChanged) {
-      if (currentUser && currentUser.id === id) {
-        await revokeAllUserTokens(user.id)
-      } else {
-        await revokeAllUserTokens(user.id)
-      }
-
+      await revokeAllUserTokens(user.id)
       securityMessage = usersMessages.allSessionsInvalidatedUserMustLoginAgain || 'All sessions have been invalidated - user will need to log in again.'
     }
 
     if (roleChanged) {
-      if (currentUser && currentUser.id === id) {
+      if (authResult.id === id) {
         await revokeAllUserTokens(user.id)
         securityMessage = securityMessage
           ? `${securityMessage} ${usersMessages.roleUpdatedLoginAgainToRefreshPermissions || 'Role updated - please log in again to refresh permissions.'}`
@@ -254,6 +262,13 @@ export async function DELETE(
   if (authResult instanceof Response) {
     return authResult
   }
+
+  const rateLimitResult = await rateLimit(request, {
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: usersMessages.tooManyRequestsSlowDown || 'Too many requests. Please slow down.'
+  }, 'user-update', authResult.id)
+  if (rateLimitResult) return rateLimitResult
 
   try {
     const { id } = await params

@@ -141,8 +141,13 @@ export default function StudioReview({ projectId }: { projectId: string }) {
     setPicker(null); setActive(null); setReplyTo(null); setPinned(null)
   }
 
+  const [streamReloadKey, setStreamReloadKey] = useState(0)
+
   useEffect(() => {
-    if (!video) return
+    if (!video) {
+      setUrls(null)
+      return
+    }
     let cancelled = false
     setUrls(null)
     ;(async () => {
@@ -160,7 +165,25 @@ export default function StudioReview({ projectId }: { projectId: string }) {
       if (!cancelled) setUrls({ stream, poster })
     })()
     return () => { cancelled = true }
-  }, [video?.id, projectId, posterRev]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [video?.id, projectId, streamReloadKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Refresh poster only when user captures a new thumbnail frame (never unmount <Player> or reset playback position)
+  useEffect(() => {
+    if (!video || posterRev === 0) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const r = await apiFetch(`/api/admin/video-token?videoId=${video.id}&projectId=${projectId}&quality=thumbnail&sessionId=studio-review:${projectId}`, { cache: 'no-store' })
+        const d = r.ok ? await r.json() : null
+        if (!cancelled && d?.token) {
+          setUrls((prev) => (prev ? { ...prev, poster: `/api/content/${d.token}?r=${posterRev}` } : prev))
+        }
+      } catch {
+        // non-fatal
+      }
+    })()
+    return () => { cancelled = true }
+  }, [posterRev, video?.id, projectId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const threads = useMemo(() => comments
     .filter((c) => c.videoId === video?.id && !c.parentId && !c.deleted)
@@ -193,6 +216,17 @@ export default function StudioReview({ projectId }: { projectId: string }) {
   useEffect(() => () => {
     if (flush.current) clearTimeout(flush.current)
     if (scrollTimer.current) clearTimeout(scrollTimer.current)
+    // Flush remaining unread comment IDs on fast navigation away so seen-state is not lost
+    if (pendingSeen.current.size > 0) {
+      const ids = [...pendingSeen.current]
+      pendingSeen.current.clear()
+      void apiFetch('/api/studio/seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commentIds: ids }),
+        keepalive: true,
+      }).catch(() => {})
+    }
   }, [])
   const markSeen = useCallback((ids: string[]) => {
     const fresh = ids.filter((id) => unread.has(id))
@@ -310,12 +344,26 @@ export default function StudioReview({ projectId }: { projectId: string }) {
   if (!project) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
   if (!group) return <div className="p-8 text-muted-foreground">{t('noVideos')} <Link className="text-primary underline" href={`/admin/projects/${projectId}`}>{t('back')}</Link></div>
 
-  const banner = isOld
-    ? { tone: 'bg-primary/10', icon: <Clock className="h-4 w-4 text-primary" />, title: t('oldVersion', { version: `v${video!.version}` }), sub: <>{t('clientSees', { version: `v${group.current!.version}` })} <button type="button" className="text-primary underline" onClick={() => go(group.groupId)}>{t('toCurrent')}</button></> }
-    : group.state === 'changes' ? { tone: 'bg-warning/15', icon: <AlertTriangle className="h-4 w-4 text-warning" />, title: t('changesRequested'), sub: t('changesSub') }
-      : group.state === 'waiting' ? { tone: 'bg-primary/10', icon: <Clock className="h-4 w-4 text-primary" />, title: t('waiting'), sub: t('waitingSub') }
-        : group.state === 'approved' ? { tone: 'bg-success/15', icon: <Check className="h-4 w-4 text-success" />, title: t('approved'), sub: null }
-          : { tone: 'bg-muted', icon: <Clock className="h-4 w-4 text-muted-foreground" />, title: t('inProgress'), sub: t('inProgressSub') }
+  const reprocessPending = async (videoId: string) => {
+    try {
+      await apiPost(`/api/projects/${projectId}/reprocess`, { videoIds: [videoId] })
+      toast(tp('processing'))
+      void loadProject()
+    } catch {
+      toast(ts('actionFailed'))
+    }
+  }
+
+  const banner = !video
+    ? (group.pending?.status === 'ERROR'
+      ? { tone: 'bg-destructive/10', icon: <AlertTriangle className="h-4 w-4 text-destructive" />, title: tp('failed'), sub: typeof group.pending.processingError === 'string' && group.pending.processingError ? group.pending.processingError : null }
+      : { tone: 'bg-primary/10', icon: <Loader2 className="h-4 w-4 animate-spin text-primary" />, title: tp('processing'), sub: null })
+    : isOld
+      ? { tone: 'bg-primary/10', icon: <Clock className="h-4 w-4 text-primary" />, title: t('oldVersion', { version: `v${video.version}` }), sub: <>{t('clientSees', { version: `v${group.current!.version}` })} <button type="button" className="text-primary underline" onClick={() => go(group.groupId)}>{t('toCurrent')}</button></> }
+      : group.state === 'changes' ? { tone: 'bg-warning/15', icon: <AlertTriangle className="h-4 w-4 text-warning" />, title: t('changesRequested'), sub: t('changesSub') }
+        : group.state === 'waiting' ? { tone: 'bg-primary/10', icon: <Clock className="h-4 w-4 text-primary" />, title: t('waiting'), sub: t('waitingSub') }
+          : group.state === 'approved' ? { tone: 'bg-success/15', icon: <Check className="h-4 w-4 text-success" />, title: t('approved'), sub: null }
+            : { tone: 'bg-muted', icon: <Clock className="h-4 w-4 text-muted-foreground" />, title: t('inProgress'), sub: t('inProgressSub') }
 
   // a render function, not a component: a nested component type would remount on every keystroke
   const renderThread = (c: (typeof threads)[number]) => {
@@ -388,7 +436,9 @@ export default function StudioReview({ projectId }: { projectId: string }) {
                     className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-accent aria-[current]:bg-accent">
                     <span className="w-5 text-sm font-semibold tabular-nums text-muted-foreground">{i + 1}.</span>
                     <span className="line-clamp-2 flex-1 text-sm font-semibold">{g.name}</span>
-                    <span className="text-xs text-muted-foreground">{tp(`state.${g.state}`)}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {g.current ? tp(`state.${g.state}`) : g.pending?.status === 'ERROR' ? tp('failed') : tp('processing')}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -422,7 +472,61 @@ export default function StudioReview({ projectId }: { projectId: string }) {
         </div>
 
         <div className="p-3 sm:p-5" id="fb-player">
-          {urls && video ? (
+          {video && group.pending && (
+            <div className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${group.pending.status === 'ERROR' ? 'border-destructive/40 bg-destructive/10 text-destructive' : 'border-primary/30 bg-primary/10 text-primary'}`}>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                {group.pending.status === 'ERROR' ? <AlertTriangle className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {group.pending.status === 'ERROR'
+                  ? tp('pendingError', { version: group.pending.version })
+                  : tp('pending', { version: group.pending.version, current: group.current ? `v${group.current.version}` : '–' })}
+              </span>
+              {group.pending.status === 'ERROR' && (
+                <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => void reprocessPending(group.pending!.id)}>
+                  <RefreshCw className="mr-1 h-3 w-3" />{ts('retry')}
+                </Button>
+              )}
+            </div>
+          )}
+          {!video ? (
+            <div className="flex aspect-video flex-col items-center justify-center gap-3 rounded-xl bg-muted/60 p-6 text-center">
+              {group.pending?.status === 'ERROR' ? (
+                <>
+                  <AlertTriangle className="h-8 w-8 text-destructive" />
+                  <p className="font-semibold text-foreground">{tp('failed')}</p>
+                  {typeof group.pending.processingError === 'string' && group.pending.processingError && (
+                    <p className="max-w-md text-xs text-destructive">{group.pending.processingError}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => void reprocessPending(group.pending!.id)}>
+                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />{ts('retry')}
+                    </Button>
+                    <Button asChild size="sm" variant="outline">
+                      <Link href={`/admin/projects/${projectId}`}>{t('back')}</Link>
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                  <p className="font-semibold text-foreground">{tp('processing')}</p>
+                  {typeof group.pending?.processingProgress === 'number' && group.pending.processingProgress > 0 && (
+                    <p className="text-xs tabular-nums text-muted-foreground">{Math.min(99, Math.round(group.pending.processingProgress))}%</p>
+                  )}
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/admin/projects/${projectId}`}>{t('back')}</Link>
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : urls && !urls.stream ? (
+            <div className="flex aspect-video flex-col items-center justify-center gap-3 rounded-xl bg-black/90 p-6 text-center text-white/80">
+              <AlertTriangle className="h-7 w-7 text-warning" />
+              <p className="text-sm">{ts('loadFailed')}</p>
+              <Button size="sm" variant="outline" onClick={() => setStreamReloadKey((k) => k + 1)}>
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />{ts('retry')}
+              </Button>
+            </div>
+          ) : urls ? (
             <Player ref={player} src={urls.stream} poster={urls.poster} duration={video.duration ?? 0} markers={markers} showPreviewBadge={false}
               vertical={!!video.height && !!video.width && video.height > video.width} onTime={setTime} onMarker={onMarker} activeMarkerId={active} />
           ) : (

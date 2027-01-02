@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyCredentials, issueAdminTokens } from '@/lib/auth'
-import { checkRateLimit, incrementRateLimit, clearRateLimit } from '@/lib/rate-limit'
+import { checkRateLimit, incrementRateLimit, clearRateLimit, rateLimit } from '@/lib/rate-limit'
 import { validateRequest, loginSchema, safeParseBody } from '@/lib/validation'
 import { logSecurityEvent } from '@/lib/video-access'
 import { getClientIpAddress } from '@/lib/utils'
@@ -22,6 +22,14 @@ export async function POST(request: NextRequest) {
   const authMessages = messages?.auth || {}
 
   try {
+    // SECURITY: Per-IP rate limit prevents password spraying across accounts and bcrypt CPU DoS
+    const ipRateLimitResponse = await rateLimit(request, {
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 40,
+      message: authMessages.tooManyFailedLoginAttempts || 'Too many login attempts. Please try again later.',
+    }, 'admin-login-ip')
+    if (ipRateLimitResponse) return ipRateLimitResponse
+
     const parsed = await safeParseBody(request)
     if (!parsed.success) return parsed.response
     const body = parsed.data

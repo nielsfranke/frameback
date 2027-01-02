@@ -41,13 +41,15 @@ export async function GET() {
     for (const format of FORMATS) {
       try {
         const data = await fs.readFile(getFilePath(format.path))
-        return new NextResponse(data, {
-          status: 200,
-          headers: {
-            'Content-Type': format.contentType,
-            'Cache-Control': 'public, max-age=300, must-revalidate',
-          },
-        })
+        const headers: Record<string, string> = {
+          'Content-Type': format.contentType,
+          'Cache-Control': 'public, max-age=300, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
+        }
+        if (format.contentType === 'image/svg+xml') {
+          headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+        }
+        return new NextResponse(new Uint8Array(data), { status: 200, headers })
       } catch {
         // Try next format
       }

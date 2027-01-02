@@ -339,8 +339,16 @@ const tusServer: Server = new Server({
       logError('[UPLOAD] Error in onUploadFinish:', error)
       await cleanupTUSFile(tusFilePath)
 
+      // Only mark the video as ERROR if it is still in UPLOADING state so a late/duplicate
+      // upload request can never corrupt an already PROCESSING or READY video.
       if (videoId) {
-        await markVideoAsError(videoId, error)
+        const stillUploading = await prisma.video.findFirst({
+          where: { id: videoId, status: 'UPLOADING' },
+          select: { id: true },
+        }).catch(() => null)
+        if (stillUploading) {
+          await markVideoAsError(videoId, error)
+        }
       }
 
       throw error
@@ -359,19 +367,16 @@ async function handleVideoUploadFinish(tusFilePath: string, upload: any, videoId
     return {}
   }
 
+  if (video.status !== 'UPLOADING') {
+    await cleanupTUSFile(tusFilePath)
+    throw new Error(`Video is no longer in UPLOADING state: ${videoId}`)
+  }
+
   const fileSize = await verifyUploadedFile(tusFilePath, upload.size)
 
   await validateVideoFile(tusFilePath, (upload.metadata?.filename as string) || video.originalFileName)
 
-  await initStorage()
-
-  await moveFile(
-    tusFilePath,
-    video.originalStoragePath,
-    fileSize,
-    'application/octet-stream'
-  )
-
+  // Atomically claim the UPLOADING -> PROCESSING transition BEFORE moving/overwriting storage
   const updated = await prisma.video.updateMany({
     where: { id: videoId, status: 'UPLOADING' },
     data: {
@@ -381,8 +386,22 @@ async function handleVideoUploadFinish(tusFilePath: string, upload: any, videoId
     },
   })
   if (updated.count === 0) {
-    await cleanupTUSMetadata(tusFilePath)
+    await cleanupTUSFile(tusFilePath)
     throw new Error(`Video is no longer in UPLOADING state: ${videoId}`)
+  }
+
+  await initStorage()
+
+  try {
+    await moveFile(
+      tusFilePath,
+      video.originalStoragePath,
+      fileSize,
+      'application/octet-stream'
+    )
+  } catch (moveErr) {
+    await markVideoAsError(videoId, moveErr)
+    throw moveErr
   }
 
   logMessage(`[UPLOAD] Video ${videoId} upload complete, status updated to PROCESSING`)
@@ -421,10 +440,7 @@ async function handleAssetUploadFinish(tusFilePath: string, upload: any, assetId
 
   await validateUploadedAssetFile(tusFilePath, (upload.metadata?.filename as string) || asset.fileName)
 
-  await initStorage()
-
-  await moveFile(tusFilePath, asset.storagePath, fileSize, 'application/octet-stream')
-
+  // Atomically claim completion BEFORE overwriting storage
   const updated = await prisma.videoAsset.updateMany({
     where: { id: assetId, uploadCompletedAt: null },
     data: {
@@ -434,8 +450,17 @@ async function handleAssetUploadFinish(tusFilePath: string, upload: any, assetId
     },
   })
   if (updated.count === 0) {
-    await cleanupTUSMetadata(tusFilePath)
+    await cleanupTUSFile(tusFilePath)
     throw new Error(`Asset upload already completed: ${assetId}`)
+  }
+
+  await initStorage()
+
+  try {
+    await moveFile(tusFilePath, asset.storagePath, fileSize, 'application/octet-stream')
+  } catch (moveErr) {
+    await prisma.videoAsset.update({ where: { id: assetId }, data: { uploadCompletedAt: null } }).catch(() => {})
+    throw moveErr
   }
 
   const assetQueue = getAssetQueue()
@@ -473,10 +498,7 @@ async function handleProjectUploadFinish(tusFilePath: string, upload: any, proje
 
   await validateUploadedAssetFile(tusFilePath, (upload.metadata?.filename as string) || projectUpload.fileName)
 
-  await initStorage()
-
-  await moveFile(tusFilePath, projectUpload.storagePath, fileSize, 'application/octet-stream')
-
+  // Atomically claim completion BEFORE overwriting storage
   const updated = await prisma.projectUpload.updateMany({
     where: { id: projectUploadId, uploadCompletedAt: null },
     data: {
@@ -486,8 +508,17 @@ async function handleProjectUploadFinish(tusFilePath: string, upload: any, proje
     },
   })
   if (updated.count === 0) {
-    await cleanupTUSMetadata(tusFilePath)
+    await cleanupTUSFile(tusFilePath)
     throw new Error(`Upload already completed: ${projectUploadId}`)
+  }
+
+  await initStorage()
+
+  try {
+    await moveFile(tusFilePath, projectUpload.storagePath, fileSize, 'application/octet-stream')
+  } catch (moveErr) {
+    await prisma.projectUpload.update({ where: { id: projectUploadId }, data: { uploadCompletedAt: null } }).catch(() => {})
+    throw moveErr
   }
 
   // Queue project upload for magic byte MIME detection in worker
@@ -533,10 +564,7 @@ async function handlePhotoUploadFinish(tusFilePath: string, upload: any, photoId
 
   await validateUploadedPhotoFile(tusFilePath, (upload.metadata?.filename as string) || photo.fileName)
 
-  await initStorage()
-
-  await moveFile(tusFilePath, photo.storagePath, fileSize, 'application/octet-stream')
-
+  // Atomically claim completion BEFORE overwriting storage
   const updated = await prisma.photo.updateMany({
     where: { id: photoId, uploadCompletedAt: null },
     data: {
@@ -546,8 +574,17 @@ async function handlePhotoUploadFinish(tusFilePath: string, upload: any, photoId
     },
   })
   if (updated.count === 0) {
-    await cleanupTUSMetadata(tusFilePath)
+    await cleanupTUSFile(tusFilePath)
     throw new Error(`Photo upload already completed: ${photoId}`)
+  }
+
+  await initStorage()
+
+  try {
+    await moveFile(tusFilePath, photo.storagePath, fileSize, 'application/octet-stream')
+  } catch (moveErr) {
+    await prisma.photo.update({ where: { id: photoId }, data: { uploadCompletedAt: null } }).catch(() => {})
+    throw moveErr
   }
 
   const photoQueue = getPhotoQueue()
@@ -677,8 +714,14 @@ export const config = {
 }
 
 function toWebRequest(req: NextApiRequest): Request {
-  const protocol = req.headers['x-forwarded-proto'] || 'http'
-  const host = req.headers['x-forwarded-host'] || req.headers.host
+  const rawProto = Array.isArray(req.headers['x-forwarded-proto'])
+    ? req.headers['x-forwarded-proto'][0]
+    : req.headers['x-forwarded-proto']
+  const protocol = (rawProto || 'http').split(',')[0].trim() || 'http'
+  const rawHost = Array.isArray(req.headers['x-forwarded-host'])
+    ? req.headers['x-forwarded-host'][0]
+    : (req.headers['x-forwarded-host'] || req.headers.host || 'localhost')
+  const host = String(rawHost).split(',')[0].trim() || 'localhost'
   const url = `${protocol}://${host}${req.url}`
 
   const headers = new Headers()

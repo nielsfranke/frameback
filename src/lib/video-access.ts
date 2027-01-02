@@ -77,9 +77,21 @@ export async function generateVideoAccessToken(
   const cachedToken = await redis.get(cacheKey)
 
   if (cachedToken) {
-    const tokenData = await redis.get(`video_access:${cachedToken}`)
-    if (tokenData) {
-      return cachedToken
+    const rawTokenData = await redis.get(`video_access:${cachedToken}`)
+    if (rawTokenData) {
+      try {
+        const parsed = JSON.parse(rawTokenData) as VideoAccessToken
+        const revoked = !parsed.isAdmin && await isShareAccessRevoked({
+          sessionId: parsed.sessionId,
+          projectId: parsed.projectId,
+          issuedAtMs: parsed.createdAt,
+        })
+        if (!revoked) {
+          return cachedToken
+        }
+      } catch {
+        // Fall through and mint fresh token
+      }
     }
   }
 
@@ -251,7 +263,9 @@ export async function detectHotlinking(
 
   const freqKey = `video_freq:${sessionId}:${videoId}`
   const count = await redis.incr(freqKey)
-  await redis.expire(freqKey, 300)
+  if (count === 1) {
+    await redis.expire(freqKey, 300)
+  }
 
   if (count > 3000) {
     if (count % 500 === 0) {

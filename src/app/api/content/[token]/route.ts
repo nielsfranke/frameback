@@ -328,11 +328,14 @@ export async function GET(
       }
 
       if (isDownload) {
+        const isPreviewFile = filePath !== originalPath
         const rawFilename = filename || (video.approved
           ? video.originalFileName
-          : `${video.project.title.replace(/[^a-z0-9]/gi, '_')}_${verifiedToken.quality}${(video.originalFileName || '.mp4').slice((video.originalFileName || '.mp4').lastIndexOf('.'))}`)
+          : `${video.project.title.replace(/[^a-z0-9]/gi, '_')}_${verifiedToken.quality}${isPreviewFile ? '.mp4' : (video.originalFileName || '.mp4').slice((video.originalFileName || '.mp4').lastIndexOf('.'))}`)
         const sanitizedFilename = sanitizeFilenameForHeader(rawFilename)
-        const ct = assetId ? contentType : getVideoContentType(video.originalFileName || '')
+        const ct = assetId
+          ? contentType
+          : (isPreviewFile ? 'video/mp4' : getVideoContentType(video.originalFileName || ''))
         const presignedUrl = await s3GetPresignedDownloadUrl(filePath, 3600, sanitizedFilename, ct)
         return NextResponse.redirect(presignedUrl, {
           status: 302,
@@ -347,8 +350,8 @@ export async function GET(
           headers: { 'Cache-Control': 'no-store' },
         })
       } else {
-        // Streaming (video player): long-lived presigned URL so range requests hit S3 directly
-        const ct = getVideoContentType(video.originalFileName || '')
+        // Streaming (video player): transcoded previews are always MP4 regardless of source container
+        const ct = filePath !== originalPath ? 'video/mp4' : getVideoContentType(video.originalFileName || '')
         const presignedUrl = await s3GetPresignedStreamUrl(filePath, 14400, ct)
         return NextResponse.redirect(presignedUrl, {
           status: 302,

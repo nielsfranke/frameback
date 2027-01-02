@@ -25,8 +25,12 @@ export interface ProjectSummary {
   /** Free-text company name, shown when no client record is linked */
   companyName: string | null
   folder: { id: string; name: string } | null
-  /** Video groups (one per video, all versions) */
+  /** Ready video groups (one per video, all versions) */
   videos: number
+  /** Video groups still uploading/processing without a READY version yet */
+  processing: number
+  /** Video groups whose latest upload failed processing without a READY version */
+  failed: number
   approved: number
   waiting: number
   changes: number
@@ -104,13 +108,18 @@ export async function projectSummaries(userId: string): Promise<ProjectSummary[]
     },
   })
   const projectIds = projects.map((p) => p.id)
-  const [videos, unread, last] = await Promise.all([
+  const [videos, nonReadyVideos, unread, last] = await Promise.all([
     prisma.video.findMany({
       where: { projectId: { in: projectIds }, status: 'READY' },
       select: {
         id: true, projectId: true, groupId: true, version: true, reviewState: true, approved: true, thumbnailPath: true,
         group: { select: { sortOrder: true, name: true } },
       },
+      orderBy: { version: 'desc' },
+    }),
+    prisma.video.findMany({
+      where: { projectId: { in: projectIds }, status: { in: ['UPLOADING', 'PROCESSING', 'ERROR'] } },
+      select: { projectId: true, groupId: true, status: true, version: true },
       orderBy: { version: 'desc' },
     }),
     unreadByProject(userId, projectIds),
@@ -126,6 +135,17 @@ export async function projectSummaries(userId: string): Promise<ProjectSummary[]
     list.push(v)
     byProject.set(v.projectId, list)
   }
+  // Groups that only have non-READY videos (so overview doesn't contradict "No videos")
+  const pendingOnlyByProject = new Map<string, { processing: number; failed: number }>()
+  const seenPendingGroups = new Set<string>()
+  for (const v of nonReadyVideos) {
+    if (current.has(v.groupId) || seenPendingGroups.has(v.groupId)) continue
+    seenPendingGroups.add(v.groupId)
+    const counts = pendingOnlyByProject.get(v.projectId) ?? { processing: 0, failed: 0 }
+    if (v.status === 'ERROR') counts.failed += 1
+    else counts.processing += 1
+    pendingOnlyByProject.set(v.projectId, counts)
+  }
   // sortOrder 0 = not positioned yet (video-order assigns 1..n): goes last, like in the share view
   const position = (v: (typeof videos)[number]) => v.group?.sortOrder || Number.MAX_SAFE_INTEGER
 
@@ -135,6 +155,7 @@ export async function projectSummaries(userId: string): Promise<ProjectSummary[]
     )
     const states = groups.map(groupState)
     const thumb = groups.find((g) => g.thumbnailPath)
+    const pendingCounts = pendingOnlyByProject.get(p.id) ?? { processing: 0, failed: 0 }
     return {
       id: p.id,
       title: p.title,
@@ -148,6 +169,8 @@ export async function projectSummaries(userId: string): Promise<ProjectSummary[]
       companyName: p.companyName,
       folder: p.folder,
       videos: groups.length,
+      processing: pendingCounts.processing,
+      failed: pendingCounts.failed,
       approved: states.filter((s) => s === 'approved').length,
       waiting: states.filter((s) => s === 'waiting').length,
       changes: states.filter((s) => s === 'changes').length,

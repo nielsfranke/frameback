@@ -141,7 +141,7 @@ export interface MoveInput {
 export async function moveProjects(input: MoveInput) {
   const ids = [...new Set(input.projectIds)]
   if (ids.length === 0) throw new FolderError('INVALID', 'No projects given')
-  return prisma.$transaction(async (tx) => {
+  return withDeadlockRetry(() => prisma.$transaction(async (tx) => {
     const now = new Date()
     const createdFolderIds: string[] = []
     let target = input.folderId
@@ -169,7 +169,7 @@ export async function moveProjects(input: MoveInput) {
       await tx.project.updateMany({ where: { id: { in: moving.map((p) => p.id) } }, data: { folderId: target, folderChangedAt: now, folderBatchId: batch.id } })
     }
     return { batchId: batch.id, moved: moving.length, folderId: target }
-  })
+  }))
 }
 
 /**
@@ -256,12 +256,13 @@ export async function undoMoveBatch(batchId: string) {
     let reverted = 0
     let skipped = 0
     if (items.length) {
-      // Lock all still-existing previous destination folders in ID order BEFORE projects
-      // (falls back to null gracefully if a previous folder was deleted in the meantime).
+      // Lock ALL involved folders (previous + batch-created) in deterministic ID order BEFORE projects
+      // to prevent Folder <-> Project lock-order inversion deadlocks with moveProjects.
       const prevIds = [...new Set(items.map((i) => i.prevFolderId).filter((x): x is string => !!x))].sort()
-      const lockedFolders = prevIds.length > 0
+      const allFolderIds = [...new Set([...prevIds, ...batch.createdFolderIds])].sort()
+      const lockedFolders = allFolderIds.length > 0
         ? await tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM "Folder" WHERE id IN (${Prisma.join(prevIds)}) ORDER BY id FOR SHARE`
+            SELECT id FROM "Folder" WHERE id IN (${Prisma.join(allFolderIds)}) ORDER BY id FOR UPDATE`
         : []
       const existing = new Set(lockedFolders.map((f) => f.id))
 
@@ -270,12 +271,22 @@ export async function undoMoveBatch(batchId: string) {
         SELECT id, "folderBatchId" FROM "Project" WHERE id IN (${Prisma.join(projectIds)}) ORDER BY id FOR UPDATE`
       const byId = new Map(projects.map((p) => [p.id, p]))
 
+      // Batch updates grouped by destination folder (null or folderId) instead of N+1 updates
+      const revertByTarget = new Map<string | null, string[]>()
       for (const it of items) {
         const p = byId.get(it.projectId)
         if (!p || p.folderBatchId !== batchId) { skipped++; continue }
         const back = it.prevFolderId && existing.has(it.prevFolderId) ? it.prevFolderId : null
-        await tx.project.update({ where: { id: it.projectId }, data: { folderId: back, folderChangedAt: now, folderBatchId: null } })
+        const list = revertByTarget.get(back)
+        if (list) list.push(it.projectId)
+        else revertByTarget.set(back, [it.projectId])
         reverted++
+      }
+      for (const [backFolderId, pids] of revertByTarget) {
+        await tx.project.updateMany({
+          where: { id: { in: pids } },
+          data: { folderId: backFolderId, folderChangedAt: now, folderBatchId: null },
+        })
       }
     }
 

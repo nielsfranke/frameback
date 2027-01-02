@@ -133,9 +133,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }
     }
 
-    // Send emails to all recipients with email addresses
+    // Send emails only to recipients who have an email address AND have not unsubscribed
     const emailPromises = recipients
-      .filter(recipient => recipient.email)
+      .filter(recipient => recipient.email && recipient.receiveNotifications !== false)
       .map(async (recipient) => {
         let unsubscribeUrl: string | undefined
         try {

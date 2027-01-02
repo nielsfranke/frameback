@@ -1,6 +1,8 @@
+import { lookup } from 'node:dns/promises'
 import { prisma } from '@/lib/db'
 import { decrypt } from '@/lib/encryption'
 import { formatErrorForLog, logError as baseLogError, logMessage as baseLogMessage, sanitizeLogValue } from '@/lib/logging'
+import { isBlockedSsrfHost } from '@/lib/validation'
 import type { ExternalNotificationJob } from '@/lib/queue'
 import { sendAppriseNotification } from '@/worker/external-notifications/sendAppriseNotification'
 
@@ -21,16 +23,16 @@ function log(message: string, extra?: Record<string, unknown>) {
 }
 
 function logError(message: string, extra?: Record<string, unknown>) {
-  const sanitizedMessage = sanitizeLogValue(message)
+  const sanitizedMessage = sanitizeLogValue(redactUrlSecrets(message))
 
   if (extra && VERBOSE) {
-    baseLogError(`[EXTERNAL-NOTIFICATIONS] ${sanitizedMessage}`, sanitizeLogValue(JSON.stringify(extra)))
+    baseLogError(`[EXTERNAL-NOTIFICATIONS] ${sanitizedMessage}`, sanitizeLogValue(redactUrlSecrets(JSON.stringify(extra))))
     return
   }
   if (extra?.error !== undefined) {
     const errorValue = typeof extra.error === 'string'
       ? redactUrlSecrets(extra.error)
-      : formatErrorForLog(extra.error)
+      : redactUrlSecrets(formatErrorForLog(extra.error))
     baseLogError(`[EXTERNAL-NOTIFICATIONS] ${sanitizedMessage}`, sanitizeLogValue(errorValue))
     return
   }
@@ -56,8 +58,33 @@ function normalizeTelegramText(text: string): string {
   return clampText(normalized, 3500)
 }
 
-function buildGotifyUrl(baseUrl: string, appToken: string): string {
-  const parsed = new URL(baseUrl)
+async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Notification URL must use http or https')
+  }
+  if (isBlockedSsrfHost(parsed.hostname)) {
+    throw new Error('Notification target host is blocked (SSRF protection)')
+  }
+  // Defense-in-depth against DNS rebinding to cloud metadata / link-local IPs
+  try {
+    const records = await lookup(parsed.hostname, { all: true })
+    for (const rec of records) {
+      if (isBlockedSsrfHost(rec.address)) {
+        throw new Error('Notification target resolves to a blocked metadata address')
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('blocked metadata')) {
+      throw err
+    }
+    // Non-fatal DNS resolution errors will be handled by Apprise itself
+  }
+  return parsed
+}
+
+async function buildGotifyUrl(baseUrl: string, appToken: string): Promise<string> {
+  const parsed = await assertSafeOutboundUrl(baseUrl)
   const schema = parsed.protocol === 'https:' ? 'gotifys' : 'gotify'
   const host = parsed.hostname
   const port = parsed.port ? `:${parsed.port}` : ''
@@ -66,12 +93,12 @@ function buildGotifyUrl(baseUrl: string, appToken: string): string {
   return `${schema}://${host}${port}${path}${encodeURIComponent(appToken)}`
 }
 
-function buildNtfyUrl(serverUrl: string | undefined, topic: string, accessToken?: string): string {
+async function buildNtfyUrl(serverUrl: string | undefined, topic: string, accessToken?: string): Promise<string> {
   if (!serverUrl) {
     return `ntfys://${encodeURIComponent(topic)}`
   }
 
-  const parsed = new URL(serverUrl)
+  const parsed = await assertSafeOutboundUrl(serverUrl)
   const schema = parsed.protocol === 'https:' ? 'ntfys' : 'ntfy'
   const host = parsed.hostname
   const port = parsed.port ? `:${parsed.port}` : ''
@@ -98,7 +125,7 @@ function parseSecrets(secretsEncrypted: string | null): Record<string, any> | nu
   }
 }
 
-function buildAppriseUrl(provider: Provider, config: any, secrets: Record<string, any>): string {
+async function buildAppriseUrl(provider: Provider, config: any, secrets: Record<string, any>): Promise<string> {
   if (provider === 'GOTIFY') {
     return buildGotifyUrl(String(config?.baseUrl || ''), String(secrets.appToken || ''))
   }
@@ -129,7 +156,7 @@ function normalizeNotifyType(type?: string): 'info' | 'success' | 'warning' | 'f
 function safeErrorMessage(result: { error?: string } | null): string | null {
   const msg = result?.error
   if (!msg) return null
-  return msg.slice(0, 500)
+  return redactUrlSecrets(msg).slice(0, 500)
 }
 
 export async function processExternalNotificationJob(data: ExternalNotificationJob, jobId?: string): Promise<void> {
@@ -187,7 +214,7 @@ export async function processExternalNotificationJob(data: ExternalNotificationJ
         throw new Error('Missing notification secrets')
       }
 
-      const url = buildAppriseUrl(provider, dest.config, secrets || {})
+      const url = await buildAppriseUrl(provider, dest.config, secrets || {})
       const title = provider === 'TELEGRAM' ? normalizeTelegramText(data.title) : data.title
       const body = provider === 'TELEGRAM' ? normalizeTelegramText(data.body) : data.body
 
@@ -251,4 +278,10 @@ export async function processExternalNotificationJob(data: ExternalNotificationJ
     failed: failedCount,
     elapsedMs: Date.now() - startedAt,
   })
+
+  // Trigger BullMQ exponential-backoff retries when delivery failed for all destinations
+  // (skip retries for explicit TEST notifications to avoid repeated test pings).
+  if (failedCount > 0 && sentCount === 0 && data.eventType !== 'TEST') {
+    throw new Error(`External notification delivery failed for ${failedCount} destination(s)`)
+  }
 }

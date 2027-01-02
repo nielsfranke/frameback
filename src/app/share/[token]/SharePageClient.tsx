@@ -1069,6 +1069,13 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
           defaultQuality={defaultQuality}
           onRefresh={() => fetchProjectData()}
           onOpenPhotos={project.hasPhotos ? () => setViewState('gallery') : undefined}
+          reverseShareAction={!isGuest && project.allowReverseShare ? (
+            <ReverseShareUploadPanel
+              shareToken={shareToken}
+              shareSlug={token}
+              maxFiles={project.settings?.maxReverseShareFiles ?? 10}
+            />
+          ) : undefined}
         />
         {project.settings?.privacyDisclosureEnabled && (
           <PrivacyBanner customText={project.settings.privacyDisclosureText} slug={token} shareToken={shareToken} />

@@ -116,6 +116,13 @@ export async function PATCH(request: NextRequest) {
     return authResult
   }
 
+  const rateLimitResult = await rateLimit(request, {
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Too many security settings updates. Please wait a moment.',
+  }, 'settings-security-update', authResult.id)
+  if (rateLimitResult) return rateLimitResult
+
   try {
     const body = await request.json()
 
@@ -246,7 +253,7 @@ export async function PATCH(request: NextRequest) {
 
     if (shareTokenTtlSeconds !== undefined && shareTokenTtlSeconds !== null) {
       const val = parseInt(shareTokenTtlSeconds, 10)
-      if (isNaN(val) || val <= 60 || val > 24 * 60 * 60) {
+      if (isNaN(val) || val < 60 || val > 24 * 60 * 60) {
         return NextResponse.json(
           { error: settingsSecurityMessages.shareTokenTtlMustBeBetween60And86400 || 'Share token TTL must be between 60 seconds and 86400 seconds' },
           { status: 400 }
@@ -310,30 +317,35 @@ export async function PATCH(request: NextRequest) {
     const passwordAttemptsChanged = hasPasswordAttemptsChanged(currentSettings, passwordAttempts)
     const effectiveHttpsEnabled = isHttpsManagedByEnvironment()
       ? process.env.HTTPS_ENABLED === 'true' || process.env.HTTPS_ENABLED === '1'
-      : (httpsEnabled ?? false)
+      : (httpsEnabled !== undefined ? Boolean(httpsEnabled) : (currentSettings?.httpsEnabled ?? false))
+
+    // Build partial update object so omitted fields keep their stored values instead of
+    // silently resetting security settings (e.g. httpsEnabled or rate limits) to defaults.
+    const updatePayload: Record<string, unknown> = {}
+    if (isHttpsManagedByEnvironment() || httpsEnabled !== undefined) {
+      updatePayload.httpsEnabled = effectiveHttpsEnabled
+    }
+    if (hotlinkProtection !== undefined) updatePayload.hotlinkProtection = hotlinkProtection ?? 'LOG_ONLY'
+    if (ipRateLimit !== undefined) updatePayload.ipRateLimit = ipRateLimit ? parseInt(ipRateLimit, 10) : 1000
+    if (sessionRateLimit !== undefined) updatePayload.sessionRateLimit = sessionRateLimit ? parseInt(sessionRateLimit, 10) : 600
+    if (shareSessionRateLimit !== undefined) updatePayload.shareSessionRateLimit = shareSessionRateLimit ? parseInt(shareSessionRateLimit, 10) : 300
+    if (uploadRateLimit !== undefined) updatePayload.uploadRateLimit = uploadRateLimit ? parseInt(uploadRateLimit, 10) : 600
+    if (videoUploadRateLimit !== undefined) updatePayload.videoUploadRateLimit = videoUploadRateLimit ? parseInt(videoUploadRateLimit, 10) : 50
+    if (shareTokenTtlSeconds !== undefined) updatePayload.shareTokenTtlSeconds = shareTokenTtlSeconds ? parseInt(shareTokenTtlSeconds, 10) : null
+    if (downloadTokenTtlSeconds !== undefined) updatePayload.downloadTokenTtlSeconds = downloadTokenTtlSeconds ? parseInt(downloadTokenTtlSeconds, 10) : 14400
+    if (downloadTokenMaxUses !== undefined) updatePayload.downloadTokenMaxUses = downloadTokenMaxUses ? parseInt(downloadTokenMaxUses, 10) : 3
+    if (passwordAttempts !== undefined) updatePayload.passwordAttempts = passwordAttempts ? parseInt(passwordAttempts, 10) : 5
+    if (sessionTimeoutValue !== undefined) updatePayload.sessionTimeoutValue = sessionTimeoutValue ? parseInt(sessionTimeoutValue, 10) : 15
+    if (sessionTimeoutUnit !== undefined) updatePayload.sessionTimeoutUnit = sessionTimeoutUnit || 'MINUTES'
+    if (adminSessionTimeoutValue !== undefined) updatePayload.adminSessionTimeoutValue = adminSessionTimeoutValue ? parseInt(adminSessionTimeoutValue, 10) : 15
+    if (adminSessionTimeoutUnit !== undefined) updatePayload.adminSessionTimeoutUnit = adminSessionTimeoutUnit || 'MINUTES'
+    if (trackAnalytics !== undefined) updatePayload.trackAnalytics = Boolean(trackAnalytics)
+    if (trackSecurityLogs !== undefined) updatePayload.trackSecurityLogs = Boolean(trackSecurityLogs)
+    if (viewSecurityEvents !== undefined) updatePayload.viewSecurityEvents = Boolean(viewSecurityEvents)
 
     const settings = await prisma.securitySettings.upsert({
       where: { id: 'default' },
-      update: {
-        httpsEnabled: effectiveHttpsEnabled,
-        hotlinkProtection: hotlinkProtection ?? 'LOG_ONLY',
-        ipRateLimit: ipRateLimit ? parseInt(ipRateLimit, 10) : 1000,
-        sessionRateLimit: sessionRateLimit ? parseInt(sessionRateLimit, 10) : 600,
-        shareSessionRateLimit: shareSessionRateLimit ? parseInt(shareSessionRateLimit, 10) : 300,
-        uploadRateLimit: uploadRateLimit ? parseInt(uploadRateLimit, 10) : 600,
-        videoUploadRateLimit: videoUploadRateLimit ? parseInt(videoUploadRateLimit, 10) : 50,
-        shareTokenTtlSeconds: shareTokenTtlSeconds ? parseInt(shareTokenTtlSeconds, 10) : null,
-        downloadTokenTtlSeconds: downloadTokenTtlSeconds ? parseInt(downloadTokenTtlSeconds, 10) : 14400,
-        downloadTokenMaxUses: downloadTokenMaxUses ? parseInt(downloadTokenMaxUses, 10) : 3,
-        passwordAttempts: passwordAttempts ? parseInt(passwordAttempts, 10) : 5,
-        sessionTimeoutValue: sessionTimeoutValue ? parseInt(sessionTimeoutValue, 10) : 15,
-        sessionTimeoutUnit: sessionTimeoutUnit || 'MINUTES',
-        adminSessionTimeoutValue: adminSessionTimeoutValue ? parseInt(adminSessionTimeoutValue, 10) : 15,
-        adminSessionTimeoutUnit: adminSessionTimeoutUnit || 'MINUTES',
-        trackAnalytics: trackAnalytics ?? true,
-        trackSecurityLogs: trackSecurityLogs ?? true,
-        viewSecurityEvents: viewSecurityEvents ?? false,
-      },
+      update: updatePayload,
       create: {
         id: 'default',
         httpsEnabled: effectiveHttpsEnabled,

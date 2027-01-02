@@ -21,8 +21,16 @@ const nextConfig = {
     ]
     return [
       {
-        source: '/:file(favicon\\.ico|icon\\.svg|manifest\\.json|robots\\.txt|sw\\.js)',
+        source: '/:file(favicon\\.ico|icon\\.svg|manifest\\.json|robots\\.txt)',
         headers: staticSecurityHeaders,
+      },
+      {
+        source: '/sw.js',
+        headers: [
+          ...staticSecurityHeaders,
+          { key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' },
+          { key: 'Content-Security-Policy', value: "default-src 'self'; script-src 'self'" },
+        ],
       },
       {
         source: '/:dir(brand|icons)/:path*',

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vitransfer-v1'
+const CACHE_NAME = 'frameback-v1'
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -27,13 +27,13 @@ self.addEventListener('push', (event) => {
     payload = event.data.json()
   } catch {
     payload = {
-      title: 'ViTransfer',
-      body: event.data.text() || 'You have a new notification',
+      title: 'Frameback',
+      body: event.data.text() || 'New notification',
     }
   }
 
   const options = {
-    body: payload.body || 'You have a new notification',
+    body: payload.body || 'New notification',
     icon: payload.icon || '/brand/icon-192.svg',
     badge: payload.badge || '/brand/icon-192.svg',
     tag: payload.tag || 'default',
@@ -46,7 +46,7 @@ self.addEventListener('push', (event) => {
   }
 
   event.waitUntil(
-    self.registration.showNotification(payload.title || 'ViTransfer', options)
+    self.registration.showNotification(payload.title || 'Frameback', options)
   )
 })
 
@@ -56,8 +56,16 @@ self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {}
   let url = '/admin'
 
-  if (data.url) {
-    url = data.url
+  if (typeof data.url === 'string' && data.url.length > 0) {
+    // SECURITY: Only allow same-origin relative paths or matching origin URLs
+    try {
+      const resolved = new URL(data.url, self.location.origin)
+      if (resolved.origin === self.location.origin) {
+        url = resolved.pathname + resolved.search + resolved.hash
+      }
+    } catch {
+      url = '/admin'
+    }
   } else {
     switch (data.type) {
       case 'CLIENT_COMMENT':
@@ -80,10 +88,16 @@ self.addEventListener('notificationclick', (event) => {
   if (event.action === 'dismiss') return
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
         if (client.url.includes('/admin') && 'focus' in client) {
-          client.navigate(url)
+          if ('navigate' in client) {
+            try {
+              await client.navigate(url)
+            } catch {
+              // ignore navigation errors on detached tabs
+            }
+          }
           return client.focus()
         }
       }
@@ -101,13 +115,4 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting()
   }
-})
-
-self.addEventListener('fetch', (event) => {
-  if (!event.request.url.startsWith(self.location.origin)) return
-  if (event.request.url.includes('/api/')) return
-
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  )
 })

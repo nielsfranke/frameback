@@ -345,7 +345,7 @@ export default function VideoPlayer({
     const handleSeekToTime = (e: CustomEvent) => {
       const { timestamp, videoId } = e.detail
 
-      if (videoId && videoId !== selectedVideo.id) {
+      if (videoId && videoId !== selectedVideo?.id) {
         const targetVideoIndex = displayVideos.findIndex(v => v.id === videoId)
         if (targetVideoIndex !== -1) {
           setSelectedVideoIndex(targetVideoIndex)
@@ -372,7 +372,7 @@ export default function VideoPlayer({
     return () => {
       window.removeEventListener('seekToTime' as any, handleSeekToTime as EventListener)
     }
-  }, [selectedVideo.id, displayVideos])
+  }, [selectedVideo?.id, displayVideos])
 
   useEffect(() => {
     const handlePauseForComment = () => {
@@ -391,13 +391,14 @@ export default function VideoPlayer({
     if (videoRef.current) {
       videoRef.current.playbackRate = playbackSpeed
     }
-  }, [playbackSpeed])
+  }, [playbackSpeed, selectedVideo?.id, videoUrl])
 
 
   // Keyboard shortcuts: Ctrl+Space (play/pause), Ctrl+,/. (speed), Ctrl+/ (reset speed), Ctrl+J/L (frame step)
   useEffect(() => {
     const handleKeyboard = (e: KeyboardEvent) => {
-      if (!videoRef.current) return
+      // Do not hijack shortcuts while comparison modal is open
+      if (showComparison || !videoRef.current) return
 
       const video = videoRef.current
 
@@ -406,7 +407,7 @@ export default function VideoPlayer({
         e.preventDefault()
         e.stopPropagation()
         if (video.paused) {
-          video.play()
+          void video.play().catch(() => {})
         } else {
           video.pause()
         }
@@ -484,7 +485,7 @@ export default function VideoPlayer({
     return () => {
       window.removeEventListener('keydown', handleKeyboard, { capture: true })
     }
-  }, [selectedVideo])
+  }, [selectedVideo, showComparison])
 
   const handleTimeUpdate = () => {
     if (videoRef.current) {
@@ -656,7 +657,7 @@ export default function VideoPlayer({
       video.removeEventListener('pause', handlePause)
       video.removeEventListener('volumechange', handleVolumeChangeEvent)
     }
-  }, [resetControlsTimeout])
+  }, [resetControlsTimeout, selectedVideo?.id, videoUrl])
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -692,7 +693,7 @@ export default function VideoPlayer({
         document.removeEventListener('MSFullscreenChange', handleFullscreenChange)
       }
     }
-  }, [])
+  }, [selectedVideo?.id, videoUrl])
 
   useEffect(() => {
     const container = containerRef.current
@@ -925,7 +926,8 @@ export default function VideoPlayer({
                   </div>
                 )}
 
-                {/* Custom Video Controls with Integrated Timeline */}
+                {/* Custom Video Controls with Integrated Timeline (hidden during annotation drawing) */}
+                {!isDrawingMode && (
                 <div
                   className={`relative z-20 transition-opacity duration-300 ${
                     showControls || !isPlaying ? 'opacity-100' : 'opacity-0'
@@ -955,6 +957,7 @@ export default function VideoPlayer({
                     onMarkerClick={onCommentFocus}
                   />
                 </div>
+                )}
 
                 {/* Playback Speed Indicator - positioned inside video wrapper */}
                 {playbackSpeed !== 1.0 && (

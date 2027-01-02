@@ -168,7 +168,7 @@ export function SharePopover({ project, shareUrl }: { project: { id: string; aut
           <p className="mt-0.5 text-sm text-muted-foreground">{project.authMode === 'NONE' ? t('shareHintOpen') : t('shareHintProtected')}</p>
           <div className="mt-3 flex gap-2">
             <Input ref={inputRef} readOnly value={shareUrl} aria-label={t('shareLink')} onFocus={(e) => e.currentTarget.select()} />
-            <Button variant="outline" size="icon" aria-label={t('copyLink')} onClick={async () => { try { await navigator.clipboard.writeText(shareUrl); toast(t('linkCopied')) } catch { toast(t('actionFailed')) } }}><Copy className="h-4 w-4" /></Button>
+            <Button variant="outline" size="icon" disabled={!shareUrl} aria-label={t('copyLink')} onClick={async () => { if (!shareUrl) return; try { await navigator.clipboard.writeText(shareUrl); toast(t('linkCopied')) } catch { toast(t('actionFailed')) } }}><Copy className="h-4 w-4" /></Button>
           </div>
           <dl className="mt-3 divide-y divide-border border-t border-border text-sm">
             <div className="flex justify-between py-2.5"><dt>{t('access')}</dt><dd className="font-semibold">{access}</dd></div>
@@ -176,7 +176,11 @@ export function SharePopover({ project, shareUrl }: { project: { id: string; aut
             <div className="flex justify-between gap-3 py-2.5"><dt>{t('approval')}</dt><dd className="text-right font-semibold">{project.reviewFlow ? tr('accessOn') : tr('accessOff')}</dd></div>
           </dl>
           <div className="mt-2 flex flex-wrap gap-2">
-            <Button asChild variant="outline" className="flex-1"><a href={shareUrl} target="_blank" rel="noopener noreferrer"><Eye className="mr-1.5 h-4 w-4" />{t('viewAsClient')}</a></Button>
+            {shareUrl ? (
+              <Button asChild variant="outline" className="flex-1"><a href={shareUrl} target="_blank" rel="noopener noreferrer"><Eye className="mr-1.5 h-4 w-4" />{t('viewAsClient')}</a></Button>
+            ) : (
+              <Button variant="outline" className="flex-1" disabled><Eye className="mr-1.5 h-4 w-4" />{t('viewAsClient')}</Button>
+            )}
             <Button asChild variant="outline" className="flex-1"><Link href={`/admin/projects/${project.id}/settings`}><Settings2 className="mr-1.5 h-4 w-4" />{t('changeAccess')}</Link></Button>
           </div>
         </div>

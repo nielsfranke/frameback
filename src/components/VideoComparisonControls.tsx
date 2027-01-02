@@ -174,8 +174,8 @@ export default function VideoComparisonControls({
           <button
             onClick={onPlayPause}
             className="p-2.5 sm:p-3 hover:bg-white/10 active:bg-white/20 rounded-lg transition-colors touch-manipulation"
-            aria-label={isPlaying ? t('decreaseSpeed') : t('playPause')}
-            title={(isPlaying ? t('decreaseSpeed') : t('playPause')) + ' (Ctrl+Space)'}
+            aria-label={t('playPause')}
+            title={t('playPause') + ' (Ctrl+Space)'}
           >
             {isPlaying ? (
               <Pause className="w-5 h-5 sm:w-6 sm:h-6 text-white fill-white" />

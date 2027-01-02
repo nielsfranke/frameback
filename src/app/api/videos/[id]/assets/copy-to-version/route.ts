@@ -81,11 +81,12 @@ export async function POST(
       )
     }
 
-    // Get all requested assets
+    // Get all requested COMPLETED assets (never copy incomplete/abandoned uploads)
     const assets = await prisma.videoAsset.findMany({
       where: {
         id: { in: assetIds },
         videoId: sourceVideoId,
+        uploadCompletedAt: { not: null },
       },
     })
 

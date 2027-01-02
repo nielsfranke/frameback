@@ -1,3 +1,4 @@
+import { ZodError } from 'zod'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireApiAdmin } from '@/lib/auth'
@@ -118,7 +119,7 @@ export async function POST(request: NextRequest) {
     const created = await prisma.notificationDestination.create({
       data: {
         name: parsed.name,
-        enabled: true,
+        enabled: parsed.enabled ?? true,
         provider: parsed.provider,
         config: parsed.config,
         secretsEncrypted: secretsEncrypted ?? undefined,
@@ -151,8 +152,8 @@ export async function POST(request: NextRequest) {
       { status: 201 }
     )
   } catch (error) {
-    if (error instanceof Error) {
-      return NextResponse.json({ error: error.message }, { status: 400 })
+    if (error instanceof ZodError) {
+      return NextResponse.json({ error: error.issues[0]?.message || 'Invalid notification configuration' }, { status: 400 })
     }
     return NextResponse.json({ error: notificationsMessages.failedToCreateNotificationDestination || 'Failed to create notification destination' }, { status: 500 })
   }

@@ -1,3 +1,4 @@
+import { ZodError } from 'zod'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireApiAdmin } from '@/lib/auth'
@@ -71,8 +72,14 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       const providedEntries = Object.entries(parsed.secrets).filter(
         ([, val]) => val !== undefined && val !== null && val !== ''
       )
+      const explicitlyClearedNtfyToken =
+        parsed.provider === 'NTFY' &&
+        'accessToken' in parsed.secrets &&
+        (parsed.secrets.accessToken === '' || parsed.secrets.accessToken === null)
 
-      if (providedEntries.length > 0) {
+      if (explicitlyClearedNtfyToken && providedEntries.length === 0) {
+        secretsToUpdate = null
+      } else if (providedEntries.length > 0) {
         let currentSecrets: Record<string, any> = {}
         if (existing.secretsEncrypted) {
           try {
@@ -100,7 +107,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       where: { id },
       data: {
         name: parsed.name,
-        enabled: true,
+        enabled: parsed.enabled ?? existing.enabled,
         config: parsed.config,
         ...(secretsToUpdate !== undefined ? { secretsEncrypted: secretsToUpdate } : {}),
       },
@@ -148,8 +155,8 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       updatedAt: refreshed!.updatedAt,
     })
   } catch (error) {
-    if (error instanceof Error) {
-      return NextResponse.json({ error: error.message }, { status: 400 })
+    if (error instanceof ZodError) {
+      return NextResponse.json({ error: error.issues[0]?.message || 'Invalid notification configuration' }, { status: 400 })
     }
     return NextResponse.json({ error: notificationsMessages.failedToUpdateNotificationDestination || 'Failed to update notification destination' }, { status: 500 })
   }

@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useCallback, useRef } from 'react'
+import { useEffect, useCallback, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { X, ChevronLeft, ChevronRight, Download } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, Download, Loader2 } from 'lucide-react'
 import type { GalleryPhoto } from './PhotoGrid'
 import { cn } from '@/lib/utils'
 
@@ -38,6 +38,8 @@ export default function PhotoLightbox({
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const [imgLoadedId, setImgLoadedId] = useState<string | null>(null)
+  const isImageLoading = !!photo && imgLoadedId !== photo.id
 
   const count = Math.max(total ?? 0, photos.length)
 
@@ -191,11 +193,19 @@ export default function PhotoLightbox({
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
+        {isImageLoading && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        )}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
+          key={photo.id}
           src={buildPhotoUrl(photo.id, 'full')}
           alt={photo.fileName}
-          className="max-w-full max-h-full object-contain"
+          className={cn('max-w-full max-h-full object-contain transition-opacity duration-150', isImageLoading ? 'opacity-0' : 'opacity-100')}
+          onLoad={() => setImgLoadedId(photo.id)}
+          onError={() => setImgLoadedId(photo.id)}
           onClick={(e) => e.stopPropagation()}
         />
 

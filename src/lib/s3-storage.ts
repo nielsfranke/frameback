@@ -16,6 +16,7 @@ import {
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { Readable } from 'stream'
+import { logError } from './logging'
 
 let _s3Client: S3Client | null = null
 
@@ -416,14 +417,18 @@ export async function s3AbortIncompleteMultipartUploadsOlderThan(cutoffDate: Dat
         continue
       }
 
-      await client.send(
-        new AbortMultipartUploadCommand({
-          Bucket: bucket,
-          Key: upload.Key,
-          UploadId: upload.UploadId,
-        })
-      )
-      abortedCount++
+      try {
+        await client.send(
+          new AbortMultipartUploadCommand({
+            Bucket: bucket,
+            Key: upload.Key,
+            UploadId: upload.UploadId,
+          })
+        )
+        abortedCount++
+      } catch (abortErr) {
+        logError(`[S3] Failed to abort stale multipart upload ${upload.Key} (${upload.UploadId}):`, abortErr)
+      }
     }
 
     keyMarker = listRes.IsTruncated ? listRes.NextKeyMarker : undefined

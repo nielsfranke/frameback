@@ -371,11 +371,20 @@ async function sendApprovalImmediately(context: ApprovalNotificationContext) {
  * Called when admin notification schedule changes so queued items are not lost.
  */
 export async function flushPendingAdminNotifications(): Promise<void> {
+  const redis = getRedis()
+  const lockKey = 'lock:admin_notifications'
+  const locked = await redis.set(lockKey, '1', 'EX', 120, 'NX').catch(() => null)
+  if (locked !== 'OK') {
+    logMessage('[FLUSH-ADMIN] Another admin notification run is in progress, skipping flush')
+    return
+  }
+
   try {
     const pendingNotifications = await prisma.notificationQueue.findMany({
       where: {
         sentToAdmins: false,
         adminFailed: false,
+        type: { not: 'ADMIN_REPLY' },
       },
       include: {
         project: {
@@ -390,7 +399,6 @@ export async function flushPendingAdminNotifications(): Promise<void> {
       return
     }
 
-    const redis = getRedis()
     const validNotifications = []
     const cancelledIds: string[] = []
 
@@ -491,6 +499,8 @@ export async function flushPendingAdminNotifications(): Promise<void> {
     logMessage(`[FLUSH-ADMIN] Flushed ${validNotifications.length} notification(s)`)
   } catch (error) {
     logError('[FLUSH-ADMIN] Error flushing notifications:', error)
+  } finally {
+    await redis.del(lockKey).catch(() => {})
   }
 }
 
@@ -513,6 +523,14 @@ export async function dropQueuedClientNotifications(queued: Array<{ id: string }
 }
 
 export async function flushPendingClientNotifications(projectId: string): Promise<void> {
+  const redis = getRedis()
+  const lockKey = `lock:client_notifications:${projectId}`
+  const locked = await redis.set(lockKey, '1', 'EX', 120, 'NX').catch(() => null)
+  if (locked !== 'OK') {
+    logMessage(`[FLUSH-CLIENT] Another run for project ${projectId} is in progress, skipping flush`)
+    return
+  }
+
   try {
     const project = await prisma.project.findUnique({
       where: { id: projectId },
@@ -542,7 +560,6 @@ export async function flushPendingClientNotifications(projectId: string): Promis
       return
     }
 
-    const redis = getRedis()
     const validNotifications = []
     const cancelledIds: string[] = []
 
@@ -643,5 +660,7 @@ export async function flushPendingClientNotifications(projectId: string): Promis
     logMessage(`[FLUSH-CLIENT] Flushed ${validNotifications.length} notification(s) for "${project.title}"`)
   } catch (error) {
     logError('[FLUSH-CLIENT] Error flushing notifications:', error)
+  } finally {
+    await redis.del(lockKey).catch(() => {})
   }
 }

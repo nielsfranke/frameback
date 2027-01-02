@@ -78,21 +78,22 @@ export async function addRecipient(
   name: string | null = null,
   isPrimary: boolean = false
 ): Promise<Recipient> {
-  // If setting as primary, unset other primary recipients
-  if (isPrimary) {
-    await prisma.projectRecipient.updateMany({
-      where: { projectId, isPrimary: true },
-      data: { isPrimary: false }
-    })
-  }
-
-  const recipient = await prisma.projectRecipient.create({
-    data: {
-      projectId,
-      email,
-      name,
-      isPrimary
+  const recipient = await prisma.$transaction(async (tx) => {
+    if (isPrimary) {
+      await tx.projectRecipient.updateMany({
+        where: { projectId, isPrimary: true },
+        data: { isPrimary: false }
+      })
     }
+
+    return tx.projectRecipient.create({
+      data: {
+        projectId,
+        email,
+        name,
+        isPrimary
+      }
+    })
   })
 
   // Auto-sync to client directory (fire and forget to not block the response)
@@ -116,28 +117,29 @@ export async function updateRecipient(
   recipientId: string,
   data: { name?: string | null; email?: string | null; isPrimary?: boolean; receiveNotifications?: boolean }
 ): Promise<Recipient> {
-  // If setting as primary, get projectId and unset other primaries
-  if (data.isPrimary) {
-    const existing = await prisma.projectRecipient.findUnique({
-      where: { id: recipientId },
-      select: { projectId: true }
-    })
-
-    if (existing) {
-      await prisma.projectRecipient.updateMany({
-        where: {
-          projectId: existing.projectId,
-          isPrimary: true,
-          id: { not: recipientId }
-        },
-        data: { isPrimary: false }
+  const recipient = await prisma.$transaction(async (tx) => {
+    if (data.isPrimary) {
+      const existing = await tx.projectRecipient.findUnique({
+        where: { id: recipientId },
+        select: { projectId: true }
       })
-    }
-  }
 
-  const recipient = await prisma.projectRecipient.update({
-    where: { id: recipientId },
-    data
+      if (existing) {
+        await tx.projectRecipient.updateMany({
+          where: {
+            projectId: existing.projectId,
+            isPrimary: true,
+            id: { not: recipientId }
+          },
+          data: { isPrimary: false }
+        })
+      }
+    }
+
+    return tx.projectRecipient.update({
+      where: { id: recipientId },
+      data
+    })
   })
 
   // Auto-sync to client directory if name or email changed (fire and forget)
@@ -160,33 +162,32 @@ export async function updateRecipient(
  * Delete a recipient
  */
 export async function deleteRecipient(recipientId: string): Promise<void> {
-  // Fetch recipient with isPrimary status BEFORE deleting
-  const recipient = await prisma.projectRecipient.findUnique({
-    where: { id: recipientId },
-    select: { projectId: true, isPrimary: true }
-  })
-
-  if (!recipient) {
-    throw new Error('Recipient not found')
-  }
-
-  // Delete the recipient
-  await prisma.projectRecipient.delete({
-    where: { id: recipientId }
-  })
-
-  // If deleted recipient was primary, promote another to primary
-  if (recipient.isPrimary) {
-    const remaining = await prisma.projectRecipient.findFirst({
-      where: { projectId: recipient.projectId },
-      orderBy: { createdAt: 'asc' }
+  await prisma.$transaction(async (tx) => {
+    const recipient = await tx.projectRecipient.findUnique({
+      where: { id: recipientId },
+      select: { projectId: true, isPrimary: true }
     })
 
-    if (remaining) {
-      await prisma.projectRecipient.update({
-        where: { id: remaining.id },
-        data: { isPrimary: true }
-      })
+    if (!recipient) {
+      throw new Error('Recipient not found')
     }
-  }
+
+    await tx.projectRecipient.delete({
+      where: { id: recipientId }
+    })
+
+    if (recipient.isPrimary) {
+      const remaining = await tx.projectRecipient.findFirst({
+        where: { projectId: recipient.projectId },
+        orderBy: { createdAt: 'asc' }
+      })
+
+      if (remaining) {
+        await tx.projectRecipient.update({
+          where: { id: remaining.id },
+          data: { isPrimary: true }
+        })
+      }
+    }
+  })
 }

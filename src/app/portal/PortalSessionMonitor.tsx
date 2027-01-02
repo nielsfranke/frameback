@@ -16,7 +16,7 @@ interface Props {
 
 export default function PortalSessionMonitor({ inactivityTimeoutMs, expiresAtMs, onTimeout }: Props) {
   const t = useTranslations('session')
-  const [showWarning, setShowWarning] = useState(false)
+  const [warningReason, setWarningReason] = useState<'inactivity' | 'absolute' | null>(null)
   const [timeRemaining, setTimeRemaining] = useState(0)
   const lastActivityRef = useRef<number>(0)
   const onTimeoutRef = useRef(onTimeout)
@@ -37,7 +37,7 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, expiresAtMs,
     const onActivity = () => {
       lastActivityRef.current = Date.now()
       if (!expiresAtMs || expiresAtMs - Date.now() > WARNING_WINDOW_MS) {
-        setShowWarning(false)
+        setWarningReason(null)
       }
     }
     const events = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart', 'click']
@@ -60,17 +60,19 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, expiresAtMs,
         return
       }
       if (untilLogout <= WARNING_WINDOW_MS) {
-        setShowWarning(true)
+        setWarningReason(untilAbsolute <= untilInactivity ? 'absolute' : 'inactivity')
         setTimeRemaining(Math.ceil(untilLogout / 1000))
         timer = setTimeout(tick, WARNING_TICK_INTERVAL)
       } else {
-        setShowWarning(false)
+        setWarningReason(null)
         const nextDelay = Math.min(CHECK_INTERVAL, Math.max(WARNING_TICK_INTERVAL, untilLogout - WARNING_WINDOW_MS))
         timer = setTimeout(tick, nextDelay)
       }
     }
 
-    timer = setTimeout(tick, CHECK_INTERVAL)
+    // Run immediately on mount so an already-near-expiry session warns/logs out without a 15s delay
+    if (lastActivityRef.current === 0) lastActivityRef.current = Date.now()
+    tick()
 
     return () => {
       cancelled = true
@@ -79,7 +81,7 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, expiresAtMs,
     }
   }, [inactivityTimeoutMs, expiresAtMs, handleTimeout])
 
-  if (!showWarning) return null
+  if (!warningReason) return null
 
   const minutes = Math.floor(timeRemaining / 60)
   const seconds = timeRemaining % 60
@@ -107,7 +109,9 @@ export default function PortalSessionMonitor({ inactivityTimeoutMs, expiresAtMs,
             <p className="text-sm text-warning font-medium mt-1 tabular-nums">
               {t('logoutCountdown', { time: `${minutes}:${seconds.toString().padStart(2, '0')}` })}
             </p>
-            <p className="text-xs text-warning font-medium mt-2">{t('stayLoggedIn')}</p>
+            {warningReason === 'inactivity' && (
+              <p className="text-xs text-warning font-medium mt-2">{t('stayLoggedIn')}</p>
+            )}
           </div>
         </div>
       </div>

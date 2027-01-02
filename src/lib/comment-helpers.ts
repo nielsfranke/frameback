@@ -125,7 +125,8 @@ export async function sanitizeAndValidateContent(params: {
 
   let sanitizedAuthorName = authorName || null
   if (sanitizedAuthorName) {
-    const invalidChars = sanitizedAuthorName.match(/[^a-zA-Z0-9\s\-_.()]/g)
+    // Allow Unicode letters (e.g. German umlauts äöüß) and numbers plus safe name punctuation
+    const invalidChars = sanitizedAuthorName.match(/[^\p{L}\p{N}\s\-_.()']/gu)
     if (invalidChars) {
       return {
         valid: false,
@@ -310,11 +311,14 @@ export async function handleCommentNotifications(params: {
     // so we only queue once when either (or both) sides are non-IMMEDIATE.
 
     // Photo-only links never show videos, so recipients get no video feedback emails:
-    // the client side counts as handled from the start
+    // the client side counts as handled from the start.
+    // ADMIN_REPLY is never emailed back to admins, so the admin side is already handled.
     const clientsMuted = project.photoOnlyShare
     const clientImmediate = clientSchedule === 'IMMEDIATE' && !clientsMuted
     const clientHandled = clientImmediate || clientsMuted
-    const adminImmediate = adminSchedule === 'IMMEDIATE'
+    const isAdminReply = isAdminComment
+    const adminImmediate = !isAdminReply && adminSchedule === 'IMMEDIATE'
+    const adminHandled = isAdminReply || adminImmediate
 
     if (clientImmediate) {
       logMessage('[COMMENT-NOTIFICATION] Client path: sending immediately...')
@@ -326,11 +330,11 @@ export async function handleCommentNotifications(params: {
     }
 
     // Queue once if either side needs batched delivery.
-    // Pre-mark sides that were already sent immediately so workers don't re-process them.
-    if (!clientHandled || !adminImmediate) {
+    // Pre-mark sides that were already sent or muted so workers don't re-process them.
+    if (!clientHandled || !adminHandled) {
       logMessage(`[COMMENT-NOTIFICATION] Queuing for batched delivery (admin: ${adminSchedule}, client: ${clientSchedule})...`)
       await queueNotification(context, {
-        admins: adminImmediate,
+        admins: adminHandled,
         clients: clientHandled,
       })
     }

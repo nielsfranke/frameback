@@ -6,14 +6,14 @@ import { useRouter } from 'next/navigation'
 import { useFormatter, useNow, useTranslations } from 'next-intl'
 import {
   AlertTriangle, Archive, ArchiveRestore, BarChart3, Check, CheckCheck, ChevronDown, CircleCheck, RotateCcw, ChevronUp, Clock, Download, GripVertical, Images, Loader2,
-  MessageSquare, MoreHorizontal, Pencil, Send, Settings, Trash2, Undo2, Upload, Video,
+  MessageSquare, MoreHorizontal, Pencil, RefreshCw, Send, Settings, Trash2, Undo2, Upload, Video,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import VideoList from '@/components/VideoList'
 import { VideoUploadModal } from '@/components/VideoUploadModal'
 import PhotoAlbumsBlock from '@/components/PhotoAlbumsBlock'
 import ProjectUploadsBlock from '@/components/ProjectUploadsBlock'
-import { apiDelete, apiFetch } from '@/lib/api-client'
+import { apiDelete, apiFetch, apiPost } from '@/lib/api-client'
 import { logError } from '@/lib/logging'
 import { Menu } from '../Menu'
 import { useToast } from '../Toast'
@@ -200,17 +200,28 @@ export default function StudioProjectPage({ id }: { id: string }) {
   if (loading) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
   if (!project) return <div className="p-8 text-muted-foreground">{t('notFound')}</div>
 
+  const readyGroups = groups.filter((g) => !!g.current)
   const summary = {
-    total: groups.length,
-    approved: groups.filter((g) => g.state === 'approved').length,
-    changes: groups.filter((g) => g.state === 'changes').length,
-    waiting: groups.filter((g) => g.state === 'waiting').length,
-    draft: groups.filter((g) => g.state === 'draft').length,
+    total: readyGroups.length,
+    approved: readyGroups.filter((g) => g.state === 'approved').length,
+    changes: readyGroups.filter((g) => g.state === 'changes').length,
+    waiting: readyGroups.filter((g) => g.state === 'waiting').length,
+    draft: readyGroups.filter((g) => g.state === 'draft').length,
     unread: unread.size,
   }
   const clientLabel = project.clientCompany?.name || project.companyName || null
   const archived = project.status === 'ARCHIVED'
   const completed = project.completedAt != null || (project.completedAt === undefined && !!overview.find((p) => p.id === id)?.completed)
+
+  const reprocessVideo = async (videoId: string) => {
+    try {
+      await apiPost(`/api/projects/${id}/reprocess`, { videoIds: [videoId] })
+      toast(t('processing'))
+      void refresh()
+    } catch {
+      toast(ts('actionFailed'))
+    }
+  }
 
   const confirmDeleteGroup = async (g: Group) => {
     let removed = 0
@@ -314,11 +325,18 @@ export default function StudioProjectPage({ id }: { id: string }) {
                 const cur = g.current
                 const isActive = sortable.active === g.groupId
                 const reviewHref = `/admin/projects/${id}/review?video=${encodeURIComponent(g.groupId)}`
-                const primary = g.state === 'changes' || fresh > 0
-                  ? <Button asChild size="sm"><Link href={reviewHref}><MessageSquare className="mr-1.5 h-4 w-4" />{fresh ? t('feedbackNew', { n: fresh }) : t('feedback')}</Link></Button>
-                  : g.state === 'draft' && cur
-                    ? <Button size="sm" onClick={() => setSending(g)}><Send className="mr-1.5 h-4 w-4" />{t('sendForApproval')}</Button>
-                    : <Button asChild size="sm" variant="outline"><Link href={reviewHref}>{t('view')}</Link></Button>
+                const pendingProgress = typeof g.pending?.processingProgress === 'number' && g.pending.processingProgress > 0
+                  ? Math.min(99, Math.round(g.pending.processingProgress))
+                  : null
+                const primary = !cur
+                  ? (g.pending?.status === 'ERROR'
+                    ? <Button size="sm" variant="outline" onClick={() => void reprocessVideo(g.pending!.id)}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />{ts('retry')}</Button>
+                    : <Button size="sm" variant="outline" disabled><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />{pendingProgress ? `${pendingProgress}%` : t('processing')}</Button>)
+                  : g.state === 'changes' || fresh > 0
+                    ? <Button asChild size="sm"><Link href={reviewHref}><MessageSquare className="mr-1.5 h-4 w-4" />{fresh ? t('feedbackNew', { n: fresh }) : t('feedback')}</Link></Button>
+                    : g.state === 'draft'
+                      ? <Button size="sm" onClick={() => setSending(g)}><Send className="mr-1.5 h-4 w-4" />{t('sendForApproval')}</Button>
+                      : <Button asChild size="sm" variant="outline"><Link href={reviewHref}>{t('view')}</Link></Button>
                 return (
                   <li
                     key={g.groupId}
@@ -349,22 +367,34 @@ export default function StudioProjectPage({ id }: { id: string }) {
                         <span className="text-[13px] font-semibold tabular-nums leading-4">{i + 1}</span>
                         <GripVertical className="h-3.5 w-3.5 opacity-60" />
                       </button>
-                      <Link href={reviewHref} className="relative block aspect-video w-[92px] overflow-hidden rounded-md bg-muted sm:w-[112px]" aria-label={t('openVideo', { name: g.name })}>
-                        {thumbs[g.groupId]
-                          // eslint-disable-next-line @next/next/no-img-element
-                          ? <img src={thumbs[g.groupId]} alt="" className="h-full w-full object-cover" />
-                          : <span className="flex h-full items-center justify-center text-muted-foreground"><Video className="h-5 w-5" /></span>}
-                        {cur?.duration ? <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 text-[11px] font-semibold tabular-nums text-white">{Math.floor(cur.duration / 60)}:{String(Math.floor(cur.duration % 60)).padStart(2, '0')}</span> : null}
-                      </Link>
+                      {cur ? (
+                        <Link href={reviewHref} className="relative block aspect-video w-[92px] overflow-hidden rounded-md bg-muted sm:w-[112px]" aria-label={t('openVideo', { name: g.name })}>
+                          {thumbs[g.groupId]
+                            // eslint-disable-next-line @next/next/no-img-element
+                            ? <img src={thumbs[g.groupId]} alt="" className="h-full w-full object-cover" />
+                            : <span className="flex h-full items-center justify-center text-muted-foreground"><Video className="h-5 w-5" /></span>}
+                          {cur.duration ? <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 text-[11px] font-semibold tabular-nums text-white">{Math.floor(cur.duration / 60)}:{String(Math.floor(cur.duration % 60)).padStart(2, '0')}</span> : null}
+                        </Link>
+                      ) : (
+                        <div className="relative flex aspect-video w-[92px] items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground sm:w-[112px]">
+                          {g.pending?.status === 'ERROR'
+                            ? <AlertTriangle className="h-5 w-5 text-destructive" />
+                            : <Loader2 className="h-5 w-5 animate-spin text-primary" />}
+                        </div>
+                      )}
                       <div className="min-w-0">
                         <button type="button" onClick={() => setExpanded((x) => (x === g.groupId ? null : g.groupId))} aria-expanded={expanded === g.groupId} className="line-clamp-2 text-left text-[14.5px] font-semibold leading-snug hover:text-primary">
                           {g.name}
                         </button>
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground">
                           {cur ? <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${chip[g.state]}`}>{t(`state.${g.state}`)}</span>
-                            : g.pending?.status === 'ERROR' ? <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-semibold text-destructive">{t('failed')}</span>
-                              : <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold">{t('processing')}</span>}
+                            : g.pending?.status === 'ERROR'
+                              ? <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-semibold text-destructive" title={typeof g.pending.processingError === 'string' ? g.pending.processingError : undefined}>{t('failed')}</span>
+                              : <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary"><Loader2 className="h-3 w-3 animate-spin" />{t('processing')}{pendingProgress ? ` (${pendingProgress}%)` : ''}</span>}
                           {cur && <span className="tabular-nums">v{cur.version} · {format.dateTime(new Date(cur.createdAt), { day: '2-digit', month: '2-digit' })}</span>}
+                          {!cur && g.pending?.status === 'ERROR' && typeof g.pending.processingError === 'string' && g.pending.processingError && (
+                            <span className="truncate max-w-[260px] text-destructive" title={g.pending.processingError}>{g.pending.processingError}</span>
+                          )}
                           {g.pending && cur && <span className={g.pending.status === 'ERROR' ? 'text-destructive' : 'text-foreground'}>{g.pending.status === 'ERROR' ? t('pendingError', { version: g.pending.version }) : t('pending', { version: g.pending.version, current: cur ? `v${cur.version}` : '–' })}</span>}
                           {(open > 0 || fresh > 0) && (
                             <span className="inline-flex items-center gap-1 font-medium text-foreground">
@@ -381,6 +411,7 @@ export default function StudioProjectPage({ id }: { id: string }) {
                           label={t('videoMenu', { name: g.name })}
                           trigger={<MoreHorizontal className="h-4 w-4" />}
                           items={[
+                            ...(g.pending?.status === 'ERROR' ? [{ label: ts('retry'), icon: <RefreshCw className="h-4 w-4" />, onSelect: () => void reprocessVideo(g.pending!.id) }] : []),
                             ...(g.state === 'waiting' ? [{ label: t('withdraw'), icon: <Undo2 className="h-4 w-4" />, onSelect: () => withdraw(g) }] : []),
                             ...((g.state === 'changes' || (g.state === 'draft' && fresh > 0)) && cur ? [{ label: t('sendForApproval'), icon: <Send className="h-4 w-4" />, onSelect: () => setSending(g) }] : []),
                             { label: t('rename'), icon: <Pencil className="h-4 w-4" />, onSelect: () => setRenaming(g) },

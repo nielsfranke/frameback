@@ -91,9 +91,14 @@ export async function GET(
       return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
     }
 
-    // Photo-only delivery, archived projects, and revoked sessions: minted zip links stop working too
+    // Photo-only delivery, archived projects, revoked sessions, and revoked download/approval rights
     if (tokenData.isAdmin !== true) {
-      if (video.project.photoOnlyShare || video.project.status === 'ARCHIVED') {
+      if (
+        video.project.photoOnlyShare ||
+        video.project.status === 'ARCHIVED' ||
+        !video.project.allowAssetDownload ||
+        !video.approved
+      ) {
         return NextResponse.json({ error: shareMessages.accessDenied || 'Access denied' }, { status: 403 })
       }
       if (await isShareAccessRevoked({ sessionId, projectId, issuedAtMs: tokenData.createdAt })) {
@@ -195,7 +200,9 @@ export async function GET(
     }
 
     // Finalize archive (must be called before streaming)
-    void archive.finalize()
+    archive.finalize().catch((err) => {
+      logError('ZIP finalize error:', err)
+    })
 
     const readableStream = Readable.toWeb(archive as any) as ReadableStream
 

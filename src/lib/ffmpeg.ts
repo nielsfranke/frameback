@@ -164,10 +164,27 @@ export async function getVideoMetadata(inputPath: string): Promise<VideoMetadata
           fps = den ? num / den : undefined
         }
 
+        // Parse display rotation (tags.rotate or Display Matrix side_data) so vertical
+        // phone recordings (e.g. 1920x1080 rotated -90°) report their true display dimensions.
+        let rotation = 0
+        if (videoStream.tags?.rotate !== undefined) {
+          const parsedRot = Number(videoStream.tags.rotate)
+          if (Number.isFinite(parsedRot)) rotation = parsedRot
+        } else if (Array.isArray(videoStream.side_data_list)) {
+          const dm = videoStream.side_data_list.find(
+            (sd: any) => sd && typeof sd.rotation === 'number' && Number.isFinite(sd.rotation)
+          )
+          if (dm) rotation = dm.rotation
+        }
+        const normalizedRot = ((Math.round(rotation) % 360) + 360) % 360
+        const isRotated90 = normalizedRot === 90 || normalizedRot === 270
+        const rawWidth = videoStream.width || 0
+        const rawHeight = videoStream.height || 0
+
         const result = {
           duration: parseFloat(metadata.format.duration) || 0,
-          width: videoStream.width || 0,
-          height: videoStream.height || 0,
+          width: isRotated90 ? rawHeight : rawWidth,
+          height: isRotated90 ? rawWidth : rawHeight,
           fps,
           codec: videoStream.codec_name,
         }
@@ -186,6 +203,9 @@ export async function getVideoMetadata(inputPath: string): Promise<VideoMetadata
     })
 
     ffprobe.on('error', (err) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
       reject(new Error(`Failed to spawn ffprobe: ${err.message}. Is ffprobe installed?`))
     })
   })
@@ -324,8 +344,11 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
     logMessage('[FFMPEG DEBUG] Built filter complex:', filterComplex)
   }
 
+  // H.264 Level 4.1 supports up to ~1080p; 4K (2160p) requires Level 5.1/5.2 for Safari/hardware decoders
+  const h264Level = width > 1920 || height > 1080 ? '5.1' : '4.1'
+
   const args = [
-    '-v', 'verbose', // Enable verbose logging for debug
+    '-v', DEBUG ? 'verbose' : 'warning',
     '-i', inputPath,
     '-vf', filterComplex,
     '-c:v', 'libx264',
@@ -333,7 +356,7 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
     '-crf', '23', // Constant Rate Factor: 18-28 range (lower = better quality, 23 is default)
     '-threads', threads.toString(),
     '-profile:v', 'high',
-    '-level', '4.1',
+    '-level', h264Level,
     '-pix_fmt', 'yuv420p', // Ensure compatibility with all players (especially Safari/iOS)
     '-c:a', 'aac',
     '-b:a', '128k', // Reduced from 192k to 128k (sufficient for most use cases, saves bandwidth)

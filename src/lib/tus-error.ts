@@ -19,9 +19,9 @@ export function createTusAfterResponseHandler(uploadRef: { current: object | nul
     if (!upload) return
 
     const attempts = authRetryCounters.get(upload) ?? 0
+    authRetryCounters.set(upload, attempts + 1)
     if (attempts >= MAX_AUTH_RETRIES) return
 
-    authRetryCounters.set(upload, attempts + 1)
     await attemptRefresh()
   }
 }

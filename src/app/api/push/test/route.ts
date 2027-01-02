@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const result = await sendTestNotification(subscriptionId)
+    const result = await sendTestNotification(subscriptionId, authResult.id)
 
     if (result.success) {
       return NextResponse.json({ success: true })

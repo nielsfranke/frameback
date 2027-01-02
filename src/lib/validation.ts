@@ -47,7 +47,10 @@ export const contentSchema = z
   .trim()
   .transform(content => {
     return DOMPurify.sanitize(content, {
-      ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'a', 'p', 'br', 'ul', 'ol', 'li'],
+      ALLOWED_TAGS: [
+        'b', 'i', 'em', 'strong', 'a', 'p', 'br', 'ul', 'ol', 'li',
+        'u', 's', 'code', 'pre', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'mark',
+      ],
       ALLOWED_ATTR: ['href', 'target'],
       ALLOW_DATA_ATTR: false,
       ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i
@@ -64,32 +67,136 @@ export const urlSchema = z
   .max(2048, 'URL too long')
 
 // Cloud-metadata / link-local hosts that are NEVER a legitimate notification target.
-// Self-hosted private-network destinations (10.x, 192.168.x, etc.) remain allowed by design —
-// users routinely run Gotify/NTFY on the same LAN as the app. This list only blocks endpoints
-// where the only realistic intent is SSRF against cloud instance-metadata services.
+// Self-hosted private-network destinations (10.x, 192.168.x, etc.) remain allowed for
+// Gotify/NTFY on the LAN unless blockPrivate is explicitly enabled (e.g. Web Push).
 const SSRF_DENY_HOSTS = new Set([
   '169.254.169.254',
-  '[fd00:ec2::254]',
+  '100.100.100.200',
   'fd00:ec2::254',
   'metadata.google.internal',
   'metadata.goog',
   'metadata',
+  'metadata.azure.internal',
 ])
 
-function isMetadataServiceHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  return SSRF_DENY_HOSTS.has(h)
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  // Dotted quad (including decimal/hex/octal octets normalized by URL parser)
+  const parts = host.split('.')
+  if (parts.length === 4 && parts.every(p => /^\d+$/.test(p))) {
+    const nums = parts.map(p => Number(p))
+    if (nums.every(n => n >= 0 && n <= 255)) {
+      return [nums[0], nums[1], nums[2], nums[3]]
+    }
+  }
+  // Single integer IPv4 (e.g. 2852039166) or 0x hex form
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) {
+    const num = Number(host)
+    if (Number.isInteger(num) && num >= 0 && num <= 0xffffffff) {
+      return [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255]
+    }
+  }
+  return null
+}
+
+function extractMappedIpv4FromIpv6(h: string): [number, number, number, number] | null {
+  // Dotted form ::ffff:169.254.169.254
+  const dotted = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
+  if (dotted) return parseIpv4Octets(dotted[1])
+  // Hex form produced by WHATWG URL parser: ::ffff:a9fe:a9fe
+  const hex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+  if (hex) {
+    const hi = parseInt(hex[1], 16)
+    const lo = parseInt(hex[2], 16)
+    return [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255]
+  }
+  return null
+}
+
+export function isBlockedSsrfHost(
+  hostname: string,
+  options?: { blockPrivate?: boolean }
+): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!h) return true
+  if (SSRF_DENY_HOSTS.has(h)) return true
+
+  const blockPrivate = options?.blockPrivate ?? false
+
+  // IPv6 checks
+  if (h.includes(':')) {
+    if (h === '::' || h === '::1') return blockPrivate
+    if (h.startsWith('fe80:') || h.startsWith('fe9') || h.startsWith('fea') || h.startsWith('feb')) {
+      return true // link-local IPv6
+    }
+    if (h === 'fd00:ec2::254') return true // AWS IMDSv2 IPv6
+    if (blockPrivate && (h.startsWith('fc') || h.startsWith('fd'))) {
+      return true // IPv6 ULA private range
+    }
+    const mapped = extractMappedIpv4FromIpv6(h)
+    if (mapped) {
+      return isBlockedIpv4Octets(mapped, blockPrivate)
+    }
+    return false
+  }
+
+  // Hostname localhost / internal checks when blocking private targets
+  if (blockPrivate) {
+    if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) {
+      return true
+    }
+  }
+
+  const ipv4 = parseIpv4Octets(h)
+  if (ipv4) {
+    return isBlockedIpv4Octets(ipv4, blockPrivate)
+  }
+
+  return false
+}
+
+function isBlockedIpv4Octets(
+  [a, b, c, d]: [number, number, number, number],
+  blockPrivate: boolean
+): boolean {
+  // Always block link-local (169.254.0.0/16) and Alibaba Cloud metadata (100.100.100.200)
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true
+  if (a === 0) return true // 0.0.0.0/8
+
+  if (blockPrivate) {
+    if (a === 127) return true // loopback
+    if (a === 10) return true // 10.0.0.0/8
+    if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
+    if (a === 192 && b === 168) return true // 192.168.0.0/16
+    if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64.0.0/10
+  }
+
+  return false
+}
+
+/** Validate Web Push subscription endpoint (must be HTTPS and public internet, no SSRF). */
+export function isSafePushEndpoint(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 2048) return false
+  try {
+    const u = new URL(rawUrl)
+    if (u.protocol !== 'https:') return false
+    if (u.username || u.password) return false
+    if (isBlockedSsrfHost(u.hostname, { blockPrivate: true })) return false
+    return true
+  } catch {
+    return false
+  }
 }
 
 // URL schema for outbound notification destinations: format-validated AND blocks
-// cloud-metadata hosts that have no legitimate notification use case.
+// cloud-metadata / link-local hosts that have no legitimate notification use case.
 export const notificationUrlSchema = urlSchema
   .refine(
     (val) => {
       try {
         const u = new URL(val)
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
-        if (isMetadataServiceHost(u.hostname)) return false
+        if (isBlockedSsrfHost(u.hostname)) return false
         return true
       } catch {
         return false

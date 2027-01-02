@@ -52,12 +52,30 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // SECURITY: If smtpPassword is the masked placeholder, replace with stored password
+    // SECURITY: Only substitute the stored decrypted password if the target SMTP host,
+    // port, username, and security mode match the stored configuration. Otherwise an
+    // attacker could point smtpServer at their own host and exfiltrate the stored password.
     if (smtpConfig?.smtpPassword === '••••••••') {
       const stored = await prisma.settings.findUnique({
         where: { id: 'default' },
-        select: { smtpPassword: true },
+        select: {
+          smtpServer: true,
+          smtpPort: true,
+          smtpUsername: true,
+          smtpSecure: true,
+          smtpPassword: true,
+        },
       })
+      const sameServer = (smtpConfig.smtpServer ?? null) === (stored?.smtpServer ?? null)
+      const samePort = Number(smtpConfig.smtpPort) === Number(stored?.smtpPort)
+      const sameUser = (smtpConfig.smtpUsername ?? null) === (stored?.smtpUsername ?? null)
+      const sameSecure = (smtpConfig.smtpSecure || 'STARTTLS') === (stored?.smtpSecure || 'STARTTLS')
+      if (!sameServer || !samePort || !sameUser || !sameSecure) {
+        return NextResponse.json(
+          { error: 'Please re-enter the SMTP password when changing server, port, username, or security mode.' },
+          { status: 400 }
+        )
+      }
       smtpConfig.smtpPassword = stored?.smtpPassword ? decrypt(stored.smtpPassword) : null
     }
 

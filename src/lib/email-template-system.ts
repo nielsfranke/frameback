@@ -788,20 +788,23 @@ export async function getEmailTemplate(type: EmailTemplateType, locale?: string)
   }
 }
 
-/** Replace placeholders in template content */
+/** Replace placeholders in template content (single-pass, safe against secondary expansion & $-patterns) */
 export function replacePlaceholders(
   content: string,
   values: Record<string, string>
 ): string {
-  let result = content
+  const normalized: Record<string, string> = {}
 
-  // Replace standard placeholders
   for (const [key, value] of Object.entries(values)) {
     const placeholder = key.startsWith('{{') ? key : `{{${key}}}`
-    result = result.replace(new RegExp(escapeRegex(placeholder), 'g'), value)
+    normalized[placeholder] = value ?? ''
   }
 
-  return result
+  const keys = Object.keys(normalized)
+  if (keys.length === 0) return content
+
+  const pattern = new RegExp(keys.map(escapeRegex).join('|'), 'g')
+  return content.replace(pattern, (match) => normalized[match] ?? match)
 }
 
 function escapeRegex(str: string): string {

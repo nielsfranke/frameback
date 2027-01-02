@@ -41,9 +41,21 @@ export async function generateAlbumAccessToken(
   const cachedToken = await redis.get(cacheKey)
 
   if (cachedToken) {
-    const tokenData = await redis.get(`album_access:${cachedToken}`)
-    if (tokenData) {
-      return cachedToken
+    const rawTokenData = await redis.get(`album_access:${cachedToken}`)
+    if (rawTokenData) {
+      try {
+        const parsed = JSON.parse(rawTokenData) as AlbumAccessToken
+        const revoked = !parsed.isAdmin && await isShareAccessRevoked({
+          sessionId: parsed.sessionId,
+          projectId: parsed.projectId,
+          issuedAtMs: parsed.createdAt,
+        })
+        if (!revoked) {
+          return cachedToken
+        }
+      } catch {
+        // Fall through and mint fresh token
+      }
     }
   }
 

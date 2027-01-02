@@ -36,15 +36,30 @@ export function ShareTutorial({
   const t = useTranslations('tutorial')
   const [hasCompleted, setHasCompleted] = useState(true) // default true to avoid flash
   const deferredRunningRef = useRef(false)
+  const activeDriverRef = useRef<ReturnType<typeof driver> | null>(null)
 
   const storageKey = `vt-tutorial-${inPlayerView ? 'player' : 'grid'}-${projectId}`
   const stepKey = useCallback((step: string) => `vt-tutorial-step-${step}-${projectId}`, [projectId])
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setHasCompleted(localStorage.getItem(storageKey) === 'done')
+      try {
+        setHasCompleted(localStorage.getItem(storageKey) === 'done')
+      } catch {
+        setHasCompleted(true)
+      }
     }
   }, [storageKey])
+
+  // Destroy any active driver.js overlay on unmount so allowClose: false cannot leave a stuck modal
+  useEffect(() => {
+    return () => {
+      try {
+        activeDriverRef.current?.destroy()
+      } catch {}
+      activeDriverRef.current = null
+    }
+  }, [])
 
   /** Build a single step definition for a given tutorial element */
   const buildStepForElement = useCallback((id: string): DriveStep | null => {
@@ -297,6 +312,7 @@ export function ShareTutorial({
     }
 
     const driverObj = driver(config)
+    activeDriverRef.current = driverObj
     driverObj.drive()
   }, [t])
 
@@ -305,7 +321,7 @@ export function ShareTutorial({
     if (steps.length === 0) return
 
     runDriver(steps, () => {
-      localStorage.setItem(storageKey, 'done')
+      try { localStorage.setItem(storageKey, 'done') } catch {}
       setHasCompleted(true)
     })
   }, [buildSteps, runDriver, storageKey])

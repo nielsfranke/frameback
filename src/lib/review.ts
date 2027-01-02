@@ -118,7 +118,10 @@ const isRetryable = (e: unknown) =>
   /deadlock detected|40P01/.test(String((e as Error)?.message ?? ''))
 
 /** Interactive transaction, restarted completely (max 3 attempts) on concurrent moves or deadlocks. */
-async function runTx<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> {
+async function runTx<T>(db: Db | Tx, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  if (!('$transaction' in db)) {
+    return fn(db)
+  }
   for (let attempt = 1; ; attempt++) {
     try {
       return await db.$transaction(fn)
@@ -360,7 +363,7 @@ export async function adminUpdateVersion(
     adminUserId?: string | null
     actorName?: string
   },
-  db: Db = defaultPrisma
+  db: Db | Tx = defaultPrisma
 ) {
   return runTx(db, async (tx) => {
     const pre = await tx.video.findUnique({ where: { id: params.videoId }, select: { projectId: true } })

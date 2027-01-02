@@ -62,18 +62,7 @@ export async function GET(
       return NextResponse.json({ error: shareMessages?.accessDenied || 'Access denied' }, { status: 403 })
     }
 
-    // SECURITY: If feedback is hidden or the link is photo-only, return empty array
-    // (comments are video feedback and must not leak through a photo delivery)
-    if (project.hideFeedback || project.photoOnlyShare) {
-      return NextResponse.json([])
-    }
-
-    // Get primary recipient for author name
-    const primaryRecipient = await getPrimaryRecipient(project.id)
-    // Priority: companyName → primary recipient → 'Client'
-    const fallbackName = project.companyName || primaryRecipient?.name || 'Client'
-
-    // Verify project access using bearer admin/share tokens
+    // Verify project access BEFORE inspecting project flags (prevents slug/flag enumeration)
     const accessCheck = await verifyProjectAccess(request, project.id, project.sharePassword, project.authMode)
 
     if (!accessCheck.authorized) {
@@ -82,10 +71,15 @@ export async function GET(
 
     const { isAdmin, isAuthenticated, isGuest } = accessCheck
 
-    // Block guest users from seeing comments (guests only have 'view' permission)
-    if (isGuest) {
+    // SECURITY: If feedback is hidden, link is photo-only, or caller is a guest, return empty array
+    if (project.hideFeedback || project.photoOnlyShare || isGuest) {
       return NextResponse.json([])
     }
+
+    // Get primary recipient for author name
+    const primaryRecipient = await getPrimaryRecipient(project.id)
+    // Priority: companyName → primary recipient → 'Client'
+    const fallbackName = project.companyName || primaryRecipient?.name || 'Client'
 
     const assetSelect = {
       select: {

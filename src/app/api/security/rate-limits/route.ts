@@ -70,9 +70,9 @@ export async function DELETE(request: NextRequest) {
       })
     }
 
-    if (!key || typeof key !== 'string') {
+    if (!key || typeof key !== 'string' || !key.startsWith('ratelimit:')) {
       return NextResponse.json(
-        { error: securityMessages.rateLimitKeyRequired || 'Rate limit key is required' },
+        { error: securityMessages.rateLimitKeyRequired || 'Valid rate limit key is required' },
         { status: 400 }
       )
     }

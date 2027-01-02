@@ -32,8 +32,10 @@ const VALID_VIDEO_TYPES = [
   'video/mp4',
   'video/quicktime',
   'video/x-msvideo',
+  'video/vnd.avi',
   'video/webm',
   'video/x-matroska',
+  'video/matroska',
   'video/avi',
   'video/x-ms-wmv',
   'video/mpeg'
@@ -203,13 +205,17 @@ export function calculateOutputDimensions(
   metadata: VideoMetadata,
   resolution: string
 ): OutputDimensions {
+  const preset = RESOLUTION_PRESETS[resolution as keyof typeof RESOLUTION_PRESETS] || RESOLUTION_PRESETS['720p']
+  if (!metadata.width || !metadata.height || metadata.width <= 0 || metadata.height <= 0) {
+    logMessage(`[WORKER] Missing/zero dimensions in metadata, falling back to preset ${resolution}`)
+    return { ...preset.horizontal }
+  }
+
   const isVertical = metadata.height > metadata.width
   const isSquareOrNearSquare = Math.abs(metadata.width - metadata.height) / Math.max(metadata.width, metadata.height) < 0.2
   const aspectRatio = metadata.width / metadata.height
 
   logMessage(`[WORKER] Video orientation: ${isVertical ? 'vertical' : isSquareOrNearSquare ? 'square' : 'horizontal'} (${metadata.width}x${metadata.height}, ratio: ${aspectRatio.toFixed(2)})`)
-
-  const preset = RESOLUTION_PRESETS[resolution as keyof typeof RESOLUTION_PRESETS] || RESOLUTION_PRESETS['720p']
 
   let dimensions: OutputDimensions
 
@@ -296,7 +302,7 @@ export async function processPreview(
         try {
           await prisma.video.update({
             where: { id: videoId },
-            data: { processingProgress: progress * PROGRESS_WEIGHTS.transcode },
+            data: { processingProgress: Math.round(progress * PROGRESS_WEIGHTS.transcode * 100) },
           })
         } catch (err) {
           logError(`[WORKER] Progress update failed for video ${videoId}:`, err)
@@ -342,11 +348,14 @@ export async function processThumbnail(
   duration: number,
   tempFiles: TempFiles
 ): Promise<string> {
-  // Calculate thumbnail timestamp using constants
-  const timestamp = Math.min(
+  // Calculate thumbnail timestamp, clamped inside duration so clips < 0.5s do not seek past EOF
+  const rawTimestamp = Math.min(
     Math.max(duration * THUMBNAIL_CONFIG.percentage, THUMBNAIL_CONFIG.min),
     THUMBNAIL_CONFIG.max
   )
+  const timestamp = duration > 0
+    ? Math.max(0, Math.min(rawTimestamp, Math.max(0, duration - 0.05)))
+    : 0
 
   const tempThumbnailPath = path.join(TEMP_DIR, `${videoId}-${randomUUID()}-thumb.jpg`)
   tempFiles.thumbnail = tempThumbnailPath
@@ -409,6 +418,7 @@ export async function finalizeVideo(
   const updateData: any = {
     status: 'READY',
     processingProgress: 100,
+    processingError: null,
     // Keep custom thumbnails; only overwrite system-generated ones
     thumbnailPath: hasCustomThumbnail ? existingThumbnail?.thumbnailPath : thumbnailPath,
     duration: metadata.duration,
@@ -451,7 +461,11 @@ export async function updateVideoStatus(
 
   await prisma.video.update({
     where: { id: videoId },
-    data: { status, processingProgress: progress },
+    data: {
+      status,
+      processingProgress: progress,
+      ...(status === 'PROCESSING' || status === 'READY' ? { processingError: null } : {}),
+    },
   })
 
   debugLog(`Database updated to ${status} status`)

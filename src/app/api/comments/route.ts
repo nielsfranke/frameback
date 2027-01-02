@@ -235,6 +235,7 @@ export async function POST(request: NextRequest) {
         sharePassword: true,
         authMode: true,
         photoOnlyShare: true,
+        restrictCommentsToLatestVersion: true,
       }
     })
 
@@ -289,7 +290,7 @@ export async function POST(request: NextRequest) {
 
     const video = await prisma.video.findUnique({
       where: { id: videoId },
-      select: { id: true, projectId: true, version: true }
+      select: { id: true, projectId: true, version: true, name: true }
     })
 
     if (!video || video.projectId !== projectId) {
@@ -297,6 +298,25 @@ export async function POST(request: NextRequest) {
         { error: commentsMessages.videoDoesNotBelongToProject || 'Video does not belong to this project' },
         { status: 400 }
       )
+    }
+
+    // SECURITY: Enforce restrictCommentsToLatestVersion server-side for non-admin clients
+    if (!isAdmin && project.restrictCommentsToLatestVersion) {
+      const newerReady = await prisma.video.findFirst({
+        where: {
+          projectId,
+          name: video.name,
+          status: 'READY',
+          version: { gt: video.version },
+        },
+        select: { id: true },
+      })
+      if (newerReady) {
+        return NextResponse.json(
+          { error: 'Comments are restricted to the latest version of this video' },
+          { status: 403 }
+        )
+      }
     }
 
     // Validate parentId belongs to the same project/video, is top-level, and is not deleted

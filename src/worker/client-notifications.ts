@@ -103,14 +103,17 @@ export async function processClientNotifications() {
       const recipients = allRecipients.filter(r => r.receiveNotifications && r.email)
 
       if (recipients.length === 0) {
-        logMessage(`[CLIENT]   No recipients with notifications enabled, skipping`)
+        // Mark queued notifications handled so projects with no email recipients don't
+        // re-scan every minute forever or prevent pruning.
+        await dropQueuedClientNotifications(project.notificationQueue)
+        logMessage(`[CLIENT]   No recipients with notifications enabled, marked ${project.notificationQueue.length} item(s) handled`)
         continue
       }
 
       const period = getPeriodString(project.clientNotificationSchedule)
       const shareUrl = await generateShareUrl(project.slug)
 
-      // Filter out cancelled and soft-deleted comment notifications (also verify against DB)
+      // Acquire lock BEFORE reading the authoritative queue rows to prevent TOCTOU double-send with flush
       const redis = getRedis()
       const lockKey = `lock:client_notifications:${project.id}`
       const locked = await redis.set(lockKey, '1', 'EX', 120, 'NX')
@@ -120,7 +123,20 @@ export async function processClientNotifications() {
       }
 
       try {
-      const commentIds = project.notificationQueue
+      const freshQueue = await prisma.notificationQueue.findMany({
+        where: {
+          projectId: project.id,
+          sentToClients: false,
+          clientFailed: false,
+          clientAttempts: { lt: 3 },
+        },
+        orderBy: { createdAt: 'asc' },
+      })
+      if (freshQueue.length === 0) {
+        continue
+      }
+
+      const commentIds = freshQueue
         .map(n => (n.data as any)?.commentId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
       const activeComments = commentIds.length > 0
@@ -132,10 +148,10 @@ export async function processClientNotifications() {
           )
         : new Set<string>()
 
-      const validNotifications: typeof project.notificationQueue = []
+      const validNotifications: typeof freshQueue = []
       const cancelledNotificationIds: string[] = []
 
-      for (const notification of project.notificationQueue) {
+      for (const notification of freshQueue) {
         const commentId = (notification.data as any)?.commentId
         if (commentId) {
           const isCancelled = await redis.get(`comment_cancelled:${commentId}`)

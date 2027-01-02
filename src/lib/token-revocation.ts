@@ -85,7 +85,9 @@ export async function isUserTokensRevoked(userId: string, tokenIssuedAt?: number
     return true
   }
 
-  // Token issued BEFORE revocation = revoked; AFTER = allowed (new session)
-  const revocationTime = parseInt(revocationTimestamp, 10) / 1000 // Convert ms to seconds for JWT comparison
-  return tokenIssuedAt < revocationTime
+  // JWT iat is whole-second precision (Math.floor(now / 1000)). Truncate revocation
+  // time to whole seconds so a fresh token issued within the same second AFTER
+  // revocation is not falsely rejected as revoked.
+  const revocationSec = Math.floor(parseInt(revocationTimestamp, 10) / 1000)
+  return tokenIssuedAt < revocationSec
 }

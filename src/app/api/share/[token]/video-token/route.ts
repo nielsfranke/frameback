@@ -87,7 +87,7 @@ export async function GET(
 
   if (isGuest && project.guestLatestOnly) {
     const latest = await prisma.video.findFirst({
-      where: { projectId: project.id, name: video.name },
+      where: { projectId: project.id, name: video.name, status: 'READY' },
       orderBy: { version: 'desc' },
       select: { id: true },
     })

@@ -57,10 +57,9 @@ function Progress({ p }: { p: StudioProject }) {
   )
 }
 
-function LastActivity({ p }: { p: StudioProject }) {
+function LastActivity({ p, now }: { p: StudioProject; now: Date }) {
   const t = useTranslations('studio')
   const format = useFormatter()
-  const now = useNow({ updateInterval: 60_000 })
   const a = p.last
   if (!a) return null
   const who = (s: string) => <b className="font-medium text-foreground">{s || t('someone')}</b>
@@ -82,7 +81,7 @@ function LastActivity({ p }: { p: StudioProject }) {
   )
 }
 
-export function Row({ p, view, selected = false, selection = [], onToggle, onMove, showClient = true }: {
+export function Row({ p, view, selected = false, selection = [], onToggle, onMove, showClient = true, now }: {
   p: StudioProject
   view: View
   selected?: boolean
@@ -91,7 +90,10 @@ export function Row({ p, view, selected = false, selection = [], onToggle, onMov
   onToggle?: () => void
   onMove: (ids: string[]) => void
   showClient?: boolean
+  now?: Date
 }) {
+  const fallbackNow = useMemo(() => new Date(), [])
+  const currentNow = now ?? fallbackNow
   const t = useTranslations('studio')
   const format = useFormatter()
   const router = useRouter()
@@ -137,7 +139,7 @@ export function Row({ p, view, selected = false, selection = [], onToggle, onMov
         <div className="mt-1.5 md:hidden"><Progress p={p} /></div>
       </div>
       <div className="hidden md:block"><Progress p={p} /></div>
-      <div className="hidden xl:block"><LastActivity p={p} /></div>
+      <div className="hidden xl:block"><LastActivity p={p} now={currentNow} /></div>
       <Menu
         label={t('projectActions', { title: p.title })}
         trigger={<MoreHorizontal className="h-4 w-4" />}
@@ -174,6 +176,7 @@ export function Row({ p, view, selected = false, selection = [], onToggle, onMov
 
 function Inner() {
   const t = useTranslations('studio')
+  const overviewNow = useNow({ updateInterval: 60_000 })
   const sp = useSearchParams()
   const router = useRouter()
   const view = viewFromParams(sp)
@@ -295,14 +298,14 @@ function Inner() {
           </div>
           <div role="list" aria-label={title}>
             {list.map((p) => (
-              <Row key={p.id} p={p} view={view} selected={sel.has(p.id)} selection={selection} onToggle={() => toggle(p.id)} onMove={setMoving} />
+              <Row key={p.id} p={p} view={view} now={overviewNow} selected={sel.has(p.id)} selection={selection} onToggle={() => toggle(p.id)} onMove={setMoving} />
             ))}
           </div>
         </div>
       )}
 
       {selection.length > 0 && (
-        <div role="region" aria-label={t('selection')} className="sticky bottom-4 z-30 mx-auto mt-3 flex w-max max-w-full flex-wrap items-center gap-2 rounded-xl bg-neutral-900 py-2 pl-4 pr-2 text-sm text-white shadow-elevation-lg animate-in fade-in slide-in-from-bottom-2">
+        <div role="region" aria-label={t('selection')} className="sticky bottom-4 z-30 mx-auto mt-3 flex w-max max-w-full flex-wrap items-center gap-2 rounded-xl border border-border/40 bg-neutral-900 py-2 pl-4 pr-2 text-sm text-white shadow-elevation-lg animate-in fade-in slide-in-from-bottom-2 dark:bg-zinc-800">
           <span><b>{selection.length}</b> {t('selected')}</span>
           <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={() => setMoving(selection)}><FolderInput className="mr-1.5 h-4 w-4" />{t('moveTo')}</Button>
           {!archiveView && (doneView

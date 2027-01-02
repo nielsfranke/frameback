@@ -96,6 +96,7 @@ export default function AnnotationToolbar({
         onClick={() => setMinimized(false)}
         className="absolute top-3 left-3 z-30 flex items-center gap-1.5 bg-black/85 backdrop-blur-sm rounded-lg px-2.5 py-1.5 shadow-2xl border border-white/10 text-white/80 hover:text-white transition-colors"
         title={t('showDrawingTools')}
+        aria-label={t('showDrawingTools')}
       >
         <Pencil className="w-3.5 h-3.5" />
         <ChevronDown className="w-3 h-3" />
@@ -126,6 +127,8 @@ export default function AnnotationToolbar({
             } ${activeColor === color ? 'scale-125 ring-offset-1 ring-offset-black/80' : 'hover:scale-110'}`}
             style={{ backgroundColor: color }}
             title={color}
+            aria-label={color}
+            aria-pressed={activeColor === color}
           />
         ))}
 
@@ -138,6 +141,7 @@ export default function AnnotationToolbar({
             type="button"
             onClick={decreaseWidth}
             disabled={currentStepIndex === 0}
+            aria-label={`${t('strokeThickness')} -`}
             className={`p-1 sm:p-1.5 rounded-lg transition-colors ${
               currentStepIndex > 0
                 ? 'text-white/60 hover:text-white hover:bg-white/10'
@@ -146,7 +150,7 @@ export default function AnnotationToolbar({
           >
             <Minus className="w-3 h-3" />
           </button>
-          <div className="w-5 sm:w-6 flex items-center justify-center" title={`Thickness ${currentStepIndex + 1}/${STROKE_STEPS.length}`}>
+          <div className="w-5 sm:w-6 flex items-center justify-center" title={`${t('strokeThickness')} ${currentStepIndex + 1}/${STROKE_STEPS.length}`}>
             <div
               className="rounded-full bg-white"
               style={{
@@ -159,6 +163,7 @@ export default function AnnotationToolbar({
             type="button"
             onClick={increaseWidth}
             disabled={currentStepIndex === STROKE_STEPS.length - 1}
+            aria-label={`${t('strokeThickness')} +`}
             className={`p-1 sm:p-1.5 rounded-lg transition-colors ${
               currentStepIndex < STROKE_STEPS.length - 1
                 ? 'text-white/60 hover:text-white hover:bg-white/10'
@@ -178,6 +183,7 @@ export default function AnnotationToolbar({
             type="button"
             onClick={decreaseOpacity}
             disabled={currentOpacityIndex === 0}
+            aria-label={`${t('opacity')} -`}
             className={`p-1 sm:p-1.5 rounded-lg transition-colors ${
               currentOpacityIndex > 0
                 ? 'text-white/60 hover:text-white hover:bg-white/10'
@@ -193,6 +199,7 @@ export default function AnnotationToolbar({
             type="button"
             onClick={increaseOpacity}
             disabled={currentOpacityIndex === OPACITY_STEPS.length - 1}
+            aria-label={`${t('opacity')} +`}
             className={`p-1 sm:p-1.5 rounded-lg transition-colors ${
               currentOpacityIndex < OPACITY_STEPS.length - 1
                 ? 'text-white/60 hover:text-white hover:bg-white/10'
@@ -212,6 +219,7 @@ export default function AnnotationToolbar({
           onClick={() => setMinimized(true)}
           className="p-1 sm:p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors"
           title={t('hideToolbar')}
+          aria-label={t('hideToolbar')}
         >
           <ChevronUp className="w-3.5 h-3.5" />
         </button>

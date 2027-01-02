@@ -3,27 +3,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { CollapsibleSection } from '@/components/ui/collapsible-section'
 import { Monitor, Moon, Sun, Check, Globe } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+import { ACCENT_COLORS, type AccentColorKey } from '@/lib/accent-colors'
+
+export { ACCENT_COLORS, type AccentColorKey }
 
 const SUPPORTED_LANGUAGES = [
   { code: 'en' },
   { code: 'de' },
 ] as const
-
-// Accent color presets with HSL values for light and dark modes
-export const ACCENT_COLORS = {
-  blue: { name: 'Blue', light: '211 100% 50%', dark: '209 100% 60%', hex: '#007AFF' },
-  purple: { name: 'Purple', light: '262 83% 58%', dark: '262 83% 68%', hex: '#8B5CF6' },
-  green: { name: 'Green', light: '145 63% 42%', dark: '145 63% 49%', hex: '#22C55E' },
-  orange: { name: 'Orange', light: '25 95% 53%', dark: '25 95% 60%', hex: '#F97316' },
-  red: { name: 'Red', light: '0 84% 60%', dark: '0 84% 65%', hex: '#EF4444' },
-  pink: { name: 'Pink', light: '330 81% 60%', dark: '330 81% 65%', hex: '#EC4899' },
-  teal: { name: 'Teal', light: '173 80% 40%', dark: '173 80% 50%', hex: '#14B8A6' },
-  amber: { name: 'Amber', light: '38 92% 50%', dark: '38 92% 55%', hex: '#F59E0B' },
-  stone: { name: 'Stone', light: '30 12% 50%', dark: '30 12% 62%', hex: '#9d9487' },
-  gold: { name: 'Gold', light: '37 56% 65%', dark: '37 56% 72%', hex: '#DEC091' },
-} as const
-
-export type AccentColorKey = keyof typeof ACCENT_COLORS
 
 interface AppearanceSectionProps {
   language: string
@@ -100,7 +87,7 @@ export function AppearanceSection({
                 key={option.value}
                 type="button"
                 onClick={() => setDefaultTheme(option.value)}
-                className={`flex flex-col items-center gap-1 p-2 sm:p-3 rounded-lg border-2 transition-colors ${
+                className={`flex flex-col items-center gap-1 p-2 sm:p-3 rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
                   isSelected
                     ? 'border-primary bg-primary/10'
                     : 'border-border hover:border-primary/50 hover:bg-muted/50'
@@ -125,25 +112,28 @@ export function AppearanceSection({
         <div className="flex flex-wrap gap-3">
           {Object.entries(ACCENT_COLORS).map(([key, color]) => {
             const isSelected = accentColor === key
+            const colorLabel = t(`appearance.${key}` as any)
             return (
               <button
                 key={key}
                 type="button"
                 onClick={() => setAccentColor(key)}
-                className={`group relative flex flex-col items-center gap-1.5 p-2 rounded-lg border-2 transition-all ${
+                className={`group relative flex flex-col items-center gap-1.5 p-2 rounded-lg border-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
                   isSelected
                     ? 'border-foreground'
                     : 'border-transparent hover:border-border'
                 }`}
-                title={color.name}
+                title={colorLabel}
+                aria-label={colorLabel}
+                aria-pressed={isSelected}
               >
                 <div
                   className="w-10 h-10 rounded-full flex items-center justify-center transition-transform group-hover:scale-110"
-                  style={{ backgroundColor: color.hex }}
+                  style={{ backgroundColor: color.preview }}
                 >
                   {isSelected && <Check className="w-5 h-5 text-white" />}
                 </div>
-                <span className="text-xs text-muted-foreground">{t(`appearance.${key}` as any)}</span>
+                <span className="text-xs text-muted-foreground">{colorLabel}</span>
               </button>
             )
           })}

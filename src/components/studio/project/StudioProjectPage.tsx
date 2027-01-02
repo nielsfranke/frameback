@@ -189,12 +189,22 @@ export default function StudioProjectPage({ id }: { id: string }) {
   )
   const ordered = sortable.order.map((gid) => groups.find((g) => g.groupId === gid)).filter(Boolean) as Group[]
 
-  // pause 5s polling while reordering so poll responses never overwrite optimistic order
+  // pause 5s polling while reordering or when tab is hidden
   useEffect(() => {
     if (savingOrder || sortable.active) return
     if (!project?.videos?.some((v: AdminVideo) => v.status === 'PROCESSING' || v.status === 'UPLOADING')) return
-    const iv = setInterval(() => void fetchProject(), 5000)
-    return () => clearInterval(iv)
+    const tick = () => {
+      if (document.visibilityState === 'visible') void fetchProject()
+    }
+    const iv = setInterval(tick, 5000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void fetchProject()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(iv)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [project?.videos, fetchProject, savingOrder, sortable.active])
 
   if (loading) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>

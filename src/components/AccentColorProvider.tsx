@@ -1,110 +1,85 @@
 'use client'
 
-import { useEffect, useCallback } from 'react'
-import { ACCENT_COLORS, AccentColorKey } from '@/components/settings/AppearanceSection'
+import { useEffect, useRef } from 'react'
+import { applyAccentCssVars, isAccentColorKey, type AccentColorKey } from '@/lib/accent-colors'
+
+interface AccentColorProviderProps {
+  initialAccentColor?: AccentColorKey
+  initialDefaultTheme?: string
+}
+
+function applyDefaultTheme(defaultTheme: string) {
+  const root = document.documentElement
+  if (defaultTheme === 'dark') {
+    root.classList.add('dark')
+  } else if (defaultTheme === 'light') {
+    root.classList.remove('dark')
+  } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    root.classList.add('dark')
+  } else {
+    root.classList.remove('dark')
+  }
+}
 
 /**
- * Applies the accent color CSS variables and caches admin theme defaults
- * Fetches from API and caches in localStorage for faster subsequent loads
+ * Keeps accent CSS variables synced with light/dark mode toggles and live admin
+ * settings updates without firing redundant /api/settings/theme fetches on every mount.
  */
-export function AccentColorProvider() {
-  const applyAppearanceSettings = useCallback(async () => {
-    try {
-      // Fetch current setting from API
-      const response = await fetch('/api/settings/theme')
-      if (response.ok) {
-        const data = await response.json()
-        const colorKey = (data.accentColor || 'blue') as AccentColorKey
-        const defaultTheme = data.defaultTheme || 'auto'
-
-        // Cache both values for faster loads on subsequent visits
-        localStorage.setItem('adminAccentColor', colorKey)
-        localStorage.setItem('adminDefaultTheme', defaultTheme)
-
-        // Apply the accent color
-        applyColorVariables(colorKey)
-
-        // Apply theme if user hasn't set a preference
-        const userTheme = localStorage.getItem('theme')
-        if (!userTheme) {
-          applyDefaultTheme(defaultTheme)
-        }
-      } else {
-        // API failed, use cached values
-        const cachedColor = localStorage.getItem('adminAccentColor') as AccentColorKey | null
-        if (cachedColor) {
-          applyColorVariables(cachedColor)
-        }
-      }
-    } catch {
-      // On error, try cached value
-      const cachedColor = localStorage.getItem('adminAccentColor') as AccentColorKey | null
-      if (cachedColor) {
-        applyColorVariables(cachedColor)
-      }
-    }
-  }, [])
+export function AccentColorProvider({
+  initialAccentColor = 'blue',
+  initialDefaultTheme = 'auto',
+}: AccentColorProviderProps) {
+  const currentAccentRef = useRef<AccentColorKey>(initialAccentColor)
 
   useEffect(() => {
-    applyAppearanceSettings()
-  }, [applyAppearanceSettings])
-
-  const applyDefaultTheme = (defaultTheme: string) => {
+    currentAccentRef.current = initialAccentColor
     const root = document.documentElement
+    applyAccentCssVars(root, initialAccentColor)
 
-    if (defaultTheme === 'dark') {
-      root.classList.add('dark')
-    } else if (defaultTheme === 'light') {
-      root.classList.remove('dark')
-    } else {
-      // 'auto' - use system preference
-      if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        root.classList.add('dark')
-      } else {
-        root.classList.remove('dark')
+    try {
+      localStorage.setItem('adminAccentColor', initialAccentColor)
+      localStorage.setItem('adminDefaultTheme', initialDefaultTheme)
+      if (!localStorage.getItem('theme')) {
+        applyDefaultTheme(initialDefaultTheme)
+      }
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+
+    // Recompute primary/foreground whenever dark class toggles; properly disconnect on cleanup
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (mutation.attributeName === 'class') {
+          applyAccentCssVars(root, currentAccentRef.current)
+        }
+      }
+    })
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+
+    // Allow Settings page to apply newly saved appearance immediately without hard reload
+    const handleSettingsUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ accentColor?: string; defaultTheme?: string }>).detail
+      if (detail?.accentColor && isAccentColorKey(detail.accentColor)) {
+        currentAccentRef.current = detail.accentColor
+        applyAccentCssVars(root, detail.accentColor)
+        try { localStorage.setItem('adminAccentColor', detail.accentColor) } catch {}
+      }
+      if (detail?.defaultTheme) {
+        try {
+          localStorage.setItem('adminDefaultTheme', detail.defaultTheme)
+          if (!localStorage.getItem('theme')) {
+            applyDefaultTheme(detail.defaultTheme)
+          }
+        } catch {}
       }
     }
-  }
+    window.addEventListener('appearance-settings-updated', handleSettingsUpdate)
 
-  const applyColorVariables = (colorKey: AccentColorKey) => {
-    const color = ACCENT_COLORS[colorKey]
-    if (!color) return
-
-    const root = document.documentElement
-    const isDark = root.classList.contains('dark')
-
-    // Apply the primary color based on current theme
-    const hslValue = isDark ? color.dark : color.light
-    root.style.setProperty('--primary', hslValue)
-    root.style.setProperty('--ring', hslValue)
-
-    // Calculate visible background (lighter version for badges/highlights)
-    const [h, s] = hslValue.split(' ')
-    const visibleLight = `${h} ${s} 95%`
-    const visibleDark = `${h} ${s} 20%`
-    root.style.setProperty('--primary-visible', isDark ? visibleDark : visibleLight)
-
-    // Update accent-foreground to match primary
-    root.style.setProperty('--accent-foreground', hslValue)
-
-    // Listen for theme changes to update colors
-    const observer = new MutationObserver((mutations) => {
-      mutations.forEach((mutation) => {
-        if (mutation.attributeName === 'class') {
-          const isDarkNow = root.classList.contains('dark')
-          const hslValueNow = isDarkNow ? color.dark : color.light
-          root.style.setProperty('--primary', hslValueNow)
-          root.style.setProperty('--ring', hslValueNow)
-          root.style.setProperty('--accent-foreground', hslValueNow)
-
-          const [hNow, sNow] = hslValueNow.split(' ')
-          root.style.setProperty('--primary-visible', isDarkNow ? `${hNow} ${sNow} 20%` : `${hNow} ${sNow} 95%`)
-        }
-      })
-    })
-
-    observer.observe(root, { attributes: true, attributeFilter: ['class'] })
-  }
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('appearance-settings-updated', handleSettingsUpdate)
+    }
+  }, [initialAccentColor, initialDefaultTheme])
 
   return null
 }

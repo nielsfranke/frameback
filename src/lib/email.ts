@@ -9,22 +9,9 @@ import {
 } from './email-template-system'
 import { htmlToText } from 'html-to-text'
 import { logError } from './logging'
+import { ACCENT_COLORS, isAccentColorKey } from './accent-colors'
 
 export type EmailHeaderStyle = 'NONE' | 'LOGO_ONLY' | 'NAME_ONLY' | 'LOGO_AND_NAME'
-
-// Accent color presets (must match AppearanceSection.tsx)
-const ACCENT_COLOR_HEX: Record<string, string> = {
-  blue: '#007AFF',
-  purple: '#8B5CF6',
-  green: '#22C55E',
-  orange: '#F97316',
-  red: '#EF4444',
-  pink: '#EC4899',
-  teal: '#14B8A6',
-  amber: '#F59E0B',
-  stone: '#9d9487',
-  gold: '#DEC091',
-}
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
   const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex)
@@ -75,8 +62,8 @@ const EMAIL_BRAND: EmailBrandColors = {
 
 // Get dynamic email brand colors based on admin accent color setting
 export function getEmailBrand(accentColor?: string | null): EmailBrandColors {
-  const accentKey = accentColor || 'blue'
-  const accentHex = ACCENT_COLOR_HEX[accentKey] || ACCENT_COLOR_HEX.blue
+  const accentKey = accentColor && isAccentColorKey(accentColor) ? accentColor : 'blue'
+  const accentHex = ACCENT_COLORS[accentKey].preview
   const softColors = getAccentSoftColors(accentHex)
 
   // Generate a slightly darker shade for gradient start

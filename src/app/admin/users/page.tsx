@@ -10,6 +10,7 @@ import { Users, UserPlus, Edit, Trash2, Mail, User, Search, RefreshCw, AlertCirc
 import { formatDate } from '@/lib/utils'
 import { apiDelete, apiFetch, apiPost, apiPatch } from '@/lib/api-client'
 import { PasswordRequirements } from '@/components/PasswordRequirements'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import { startRegistration } from '@simplewebauthn/browser'
 import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser'
 
@@ -71,6 +72,7 @@ export default function UsersPage() {
   // Passkey state
   const [passkeys, setPasskeys] = useState<any[]>([])
   const [passkeyAvailable, setPasskeyAvailable] = useState(false)
+  const [passkeyToDelete, setPasskeyToDelete] = useState<string | null>(null)
 
   // Action states
   const [saving, setSaving] = useState(false)
@@ -330,14 +332,21 @@ export default function UsersPage() {
     }
   }
 
-  async function handleDeletePasskey(passkeyId: string) {
-    if (!editingUser || !confirm(t('deletePasskeyConfirm'))) return
+  function handleDeletePasskey(passkeyId: string) {
+    if (!editingUser) return
+    setPasskeyToDelete(passkeyId)
+  }
+
+  async function confirmDeletePasskey() {
+    if (!editingUser || !passkeyToDelete) return
 
     try {
-      await apiDelete(`/api/auth/passkey/${passkeyId}?userId=${editingUser.id}`)
+      await apiDelete(`/api/auth/passkey/${passkeyToDelete}?userId=${editingUser.id}`)
       await fetchPasskeys(editingUser.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : t('failedToDeletePasskey'))
+    } finally {
+      setPasskeyToDelete(null)
     }
   }
 
@@ -393,6 +402,8 @@ export default function UsersPage() {
           <Button
             variant="default"
             size="default"
+            aria-label={t('addUser')}
+            title={t('addUser')}
             onClick={() => {
               setNewUserData({ email: '', username: '', name: '', password: '', confirmPassword: '' })
               setShowPassword(false)
@@ -405,6 +416,18 @@ export default function UsersPage() {
             <span className="hidden sm:inline">{t('addUser')}</span>
           </Button>
         </div>
+
+        {error && !showAddUserModal && !showEditUserModal && !showPasswordModal && !showPasskeyModal && !showDeleteConfirm && (
+          <div role="alert" className="mb-4 p-3 bg-destructive-visible border border-destructive/30 rounded-lg flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm text-destructive">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{error}</span>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => { setError(''); void fetchUsers() }}>
+              {tc('retry')}
+            </Button>
+          </div>
+        )}
 
         {/* Search */}
         <div className="mb-4">
@@ -950,6 +973,16 @@ export default function UsersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!passkeyToDelete}
+        onOpenChange={(open) => { if (!open) setPasskeyToDelete(null) }}
+        title={t('passkeys')}
+        description={t('deletePasskeyConfirm')}
+        confirmLabel={tc('delete')}
+        destructive
+        onConfirm={confirmDeletePasskey}
+      />
     </div>
   )
 }

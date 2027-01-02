@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
+import { APP_NAME } from '@/lib/app-brand'
 import LogoMark from './LogoMark'
 
 type BrandLogoProps = {
@@ -22,8 +23,12 @@ function BrandLogo({ size = 64, height, maxWidth, className, ariaHidden = false 
   const resolvedMaxWidth = typeof maxWidth === 'number' ? `${maxWidth}px` : maxWidth || `${resolvedHeight * 3}px`
 
   useEffect(() => {
-    const cached = typeof window !== 'undefined' ? localStorage.getItem('brandingLogoUrl') : null
-    if (cached) setLogoUrl(cached)
+    try {
+      const cached = typeof window !== 'undefined' ? localStorage.getItem('brandingLogoUrl') : null
+      if (cached) setLogoUrl(cached)
+    } catch {
+      // Ignore storage errors
+    }
 
     const controller = new AbortController()
     fetch('/api/settings/theme', { signal: controller.signal })
@@ -33,10 +38,10 @@ function BrandLogo({ size = 64, height, maxWidth, className, ariaHidden = false 
         if (data.brandingLogoPath) {
           const url = '/api/branding/logo'
           setLogoUrl(url)
-          localStorage.setItem('brandingLogoUrl', url)
+          try { localStorage.setItem('brandingLogoUrl', url) } catch {}
         } else {
           setLogoUrl(null)
-          localStorage.removeItem('brandingLogoUrl')
+          try { localStorage.removeItem('brandingLogoUrl') } catch {}
         }
       })
       .catch(() => {})
@@ -49,7 +54,7 @@ function BrandLogo({ size = 64, height, maxWidth, className, ariaHidden = false 
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={logoUrl}
-        alt="Company logo"
+        alt={ariaHidden ? '' : APP_NAME}
         height={resolvedHeight}
         // object-contain keeps the aspect ratio when maxWidth clamps a wide logo.
         style={{ height: `${resolvedHeight}px`, width: 'auto', maxWidth: resolvedMaxWidth, objectFit: 'contain' }}

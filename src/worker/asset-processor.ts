@@ -1,20 +1,73 @@
 import { Job, UnrecoverableError } from 'bullmq'
+import type { Readable } from 'node:stream'
 import { prisma } from '../lib/db'
 import { downloadFile, deleteFile } from '../lib/storage'
 import { ALLOWED_ASSET_TYPES } from '../lib/file-validation'
-import { randomUUID } from 'node:crypto'
-import fs from 'fs'
-import path from 'path'
-import { pipeline } from 'stream/promises'
-import { TEMP_DIR, trackJob, untrackJob } from './cleanup'
+import { trackJob, untrackJob } from './cleanup'
 import { logError, logMessage } from '../lib/logging'
 
 const DEBUG = process.env.DEBUG_WORKER === 'true'
+const MAGIC_HEADER_BYTES = 64 * 1024
 
 export interface AssetProcessingJob {
   assetId: string
   storagePath: string
   expectedCategory?: string
+}
+
+/**
+ * Read up to `maxBytes` from a readable stream without writing the whole asset
+ * to disk. Destroys the underlying stream as soon as the header buffer is full.
+ */
+async function readHeaderBytes(stream: Readable, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  let closedEarly = false
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const cleanup = () => {
+      stream.removeListener('data', onData)
+      stream.removeListener('end', onEnd)
+      stream.removeListener('close', onClose)
+      stream.removeListener('error', onError)
+    }
+
+    const finish = () => {
+      cleanup()
+      const combined = Buffer.concat(chunks, Math.min(total, maxBytes))
+      resolve(combined.length > maxBytes ? combined.subarray(0, maxBytes) : combined)
+    }
+
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      const needed = maxBytes - total
+      if (buf.length >= needed) {
+        chunks.push(buf.subarray(0, needed))
+        total += needed
+        closedEarly = true
+        stream.destroy()
+        finish()
+      } else {
+        chunks.push(buf)
+        total += buf.length
+      }
+    }
+
+    const onEnd = () => finish()
+    const onClose = () => {
+      if (!closedEarly) finish()
+    }
+    const onError = (err: Error) => {
+      if (closedEarly) return
+      cleanup()
+      reject(err)
+    }
+
+    stream.on('data', onData)
+    stream.on('end', onEnd)
+    stream.on('close', onClose)
+    stream.on('error', onError)
+  })
 }
 
 /**
@@ -30,40 +83,33 @@ export async function processAsset(job: Job<AssetProcessingJob>) {
     logMessage(`[WORKER DEBUG] Asset job data: ${JSON.stringify(job.data, null, 2)}`)
   }
 
-  let tempFilePath: string | undefined
-
   trackJob(assetId)
   try {
-    // Download asset to unique per-attempt temp location
-    tempFilePath = path.join(TEMP_DIR, `${assetId}-${randomUUID()}-asset`)
-
     if (DEBUG) {
-      logMessage(`[WORKER DEBUG] Downloading asset from: ${storagePath}`)
-      logMessage(`[WORKER DEBUG] Temp file path: ${tempFilePath}`)
+      logMessage(`[WORKER DEBUG] Streaming asset header from: ${storagePath}`)
     }
 
+    // Read only the first 64 KB for magic-byte inspection instead of copying multi-GB files to /tmp
     const downloadStream = await downloadFile(storagePath)
-    await pipeline(downloadStream, fs.createWriteStream(tempFilePath))
+    const headerBuffer = await readHeaderBytes(downloadStream, MAGIC_HEADER_BYTES)
 
-    // Verify file exists and has content
-    const stats = fs.statSync(tempFilePath)
-    if (stats.size === 0) {
+    if (headerBuffer.length === 0) {
       throw new Error('Downloaded file is empty')
     }
 
-    logMessage(`[WORKER] Downloaded asset ${assetId}, size: ${(stats.size / 1024 / 1024).toFixed(2)} MB`)
+    logMessage(`[WORKER] Read ${headerBuffer.length} header bytes for asset ${assetId}`)
 
     // Validate magic bytes
     if (DEBUG) {
       logMessage('[WORKER DEBUG] Validating asset magic bytes...')
     }
 
-    const { fileTypeFromFile } = await import('file-type')
-    const fileType = await fileTypeFromFile(tempFilePath)
+    const { fileTypeFromBuffer } = await import('file-type')
+    const fileType = await fileTypeFromBuffer(headerBuffer)
 
     if (!fileType) {
       // Some files (like .prproj, .txt) don't have magic bytes
-      logMessage(`[ASSET VALIDATION] Could not detect magic bytes for: ${tempFilePath}`)
+      logMessage(`[ASSET VALIDATION] Could not detect magic bytes for: ${storagePath}`)
 
       await prisma.videoAsset.update({
         where: { id: assetId },
@@ -148,16 +194,5 @@ export async function processAsset(job: Job<AssetProcessingJob>) {
     throw error
   } finally {
     untrackJob(assetId)
-    // Cleanup temp file
-    if (tempFilePath && fs.existsSync(tempFilePath)) {
-      try {
-        fs.unlinkSync(tempFilePath)
-        if (DEBUG) {
-          logMessage(`[WORKER DEBUG] Cleaned up temp file: ${tempFilePath}`)
-        }
-      } catch (cleanupError) {
-        logError('[WORKER ERROR] Failed to cleanup temp file', cleanupError)
-      }
-    }
   }
 }

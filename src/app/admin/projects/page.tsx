@@ -17,8 +17,9 @@ import ProjectsSavedViews, { type SavedView } from '@/components/projects/Projec
 import { apiFetch, apiPost } from '@/lib/api-client'
 import { logError } from '@/lib/logging'
 import { useTranslations } from 'next-intl'
+import nextDynamic from 'next/dynamic'
 import { useFeatures } from '@/components/FeaturesProvider'
-import StudioOverview from '@/components/studio/StudioOverview'
+const StudioOverview = nextDynamic(() => import('@/components/studio/StudioOverview'))
 import { SharePasswordRequirements } from '@/components/SharePasswordRequirements'
 import { ClientSelector } from '@/components/ClientSelector'
 import { generateSecurePassword } from '@/lib/password-utils'

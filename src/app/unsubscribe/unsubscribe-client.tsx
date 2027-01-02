@@ -81,7 +81,7 @@ export function UnsubscribeClient({ token }: { token: string }) {
 
             <CardContent className="space-y-4">
               {!hasToken && (
-                <div className="p-3 bg-warning-visible border-2 border-warning-visible rounded-lg">
+                <div role="alert" className="p-3 bg-warning-visible border-2 border-warning-visible rounded-lg">
                   <p className="text-sm text-warning font-medium flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                     {t('invalidLink')}
@@ -90,7 +90,7 @@ export function UnsubscribeClient({ token }: { token: string }) {
               )}
 
               {status === 'success' && (
-                <div className="p-3 bg-success-visible border-2 border-success-visible rounded-lg">
+                <div role="status" className="p-3 bg-success-visible border-2 border-success-visible rounded-lg">
                   <p className="text-sm text-success font-medium flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
                     {t('success')}
@@ -99,7 +99,7 @@ export function UnsubscribeClient({ token }: { token: string }) {
               )}
 
               {status === 'error' && (
-                <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                   <p className="text-sm text-destructive font-medium flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                     {t('failed')}

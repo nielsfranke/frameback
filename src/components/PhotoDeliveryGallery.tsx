@@ -402,14 +402,7 @@ export default function PhotoDeliveryGallery({
       <footer className="flex flex-col items-center gap-4 px-4 pb-10 pt-16">
         <BrandLogo height={28} />
         <p className="text-xs text-muted-foreground/60">
-          <a
-            href="https://www.vitransfer.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="transition-colors hover:text-muted-foreground"
-          >
-            Powered by Frameback
-          </a>
+          <span>Powered by Frameback</span>
           {' · '}
           <a
             href={SOURCE_CODE_URL}

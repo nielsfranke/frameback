@@ -8,6 +8,7 @@ import { Button } from './ui/button'
 import { apiFetch } from '@/lib/api-client'
 import { logError } from '@/lib/logging'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from './ui/dialog'
+import { ConfirmDialog } from './studio/ConfirmDialog'
 
 interface ProjectUpload {
   id: string
@@ -82,6 +83,8 @@ export default function ProjectUploadsBlock({ projectId, onCountChange }: Projec
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkDownloading, setBulkDownloading] = useState(false)
   const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<{ mode: 'single'; upload: ProjectUpload } | { mode: 'bulk' } | null>(null)
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const previewsRef = useRef<Record<string, string>>({})
 
@@ -172,18 +175,27 @@ export default function ProjectUploadsBlock({ projectId, onCountChange }: Projec
     }
   }
 
-  const handleDelete = async (upload: ProjectUpload) => {
-    if (!confirm(t('confirmDeleteUpload'))) return
+  const handleDelete = (upload: ProjectUpload) => {
+    setActionError(null)
+    setPendingDelete({ mode: 'single', upload })
+  }
+
+  const executeSingleDelete = async (upload: ProjectUpload) => {
     setDeletingId(upload.id)
+    setActionError(null)
     try {
       const res = await apiFetch(`/api/projects/${projectId}/project-uploads?uploadId=${upload.id}`, {
         method: 'DELETE',
       })
       if (res.ok) {
         setUploads((prev) => prev.filter((u) => u.id !== upload.id))
+      } else {
+        const data = await res.json().catch(() => ({}))
+        setActionError(data?.error || tc('error'))
       }
     } catch (error) {
       logError('Error deleting project upload:', error)
+      setActionError(tc('error'))
     } finally {
       setDeletingId(null)
     }
@@ -236,20 +248,30 @@ export default function ProjectUploadsBlock({ projectId, onCountChange }: Projec
     setBulkDownloading(false)
   }
 
-  const handleBulkDelete = async () => {
-    if (!confirm(t('confirmDeleteUpload'))) return
+  const handleBulkDelete = () => {
+    setActionError(null)
+    setPendingDelete({ mode: 'bulk' })
+  }
+
+  const executeBulkDelete = async () => {
     setBulkDeleting(true)
+    setActionError(null)
+    let failed = 0
     for (const id of Array.from(selectedIds)) {
       try {
         const res = await apiFetch(`/api/projects/${projectId}/project-uploads?uploadId=${id}`, { method: 'DELETE' })
         if (res.ok) {
           setUploads(prev => prev.filter(u => u.id !== id))
           setSelectedIds(prev => { const next = new Set(prev); next.delete(id); return next })
+        } else {
+          failed++
         }
       } catch (error) {
         logError('Error deleting project upload:', error)
+        failed++
       }
     }
+    if (failed > 0) setActionError(tc('error'))
     setBulkDeleting(false)
   }
 
@@ -379,6 +401,7 @@ export default function ProjectUploadsBlock({ projectId, onCountChange }: Projec
                     disabled={downloadingId === upload.id}
                     className="p-1.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
                     title={tc('download')}
+                    aria-label={tc('download')}
                   >
                     {downloadingId === upload.id
                       ? <Loader2 className="w-4 h-4 animate-spin" />
@@ -391,6 +414,7 @@ export default function ProjectUploadsBlock({ projectId, onCountChange }: Projec
                     disabled={deletingId === upload.id}
                     className="p-1.5 rounded hover:bg-destructive-visible text-destructive transition-colors disabled:opacity-50"
                     title={tc('delete')}
+                    aria-label={tc('delete')}
                   >
                     {deletingId === upload.id
                       ? <Loader2 className="w-4 h-4 animate-spin" />
@@ -404,6 +428,30 @@ export default function ProjectUploadsBlock({ projectId, onCountChange }: Projec
           </div>
         </div>
       )}
+
+      {actionError && (
+        <div role="alert" className="mt-2 rounded-lg border border-destructive/30 bg-destructive-visible px-3 py-2 text-xs text-destructive">
+          {actionError}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        onOpenChange={(open) => { if (!open) setPendingDelete(null) }}
+        title={tc('delete')}
+        description={t('confirmDeleteUpload')}
+        confirmLabel={tc('delete')}
+        destructive
+        onConfirm={async () => {
+          if (!pendingDelete) return
+          if (pendingDelete.mode === 'single') {
+            await executeSingleDelete(pendingDelete.upload)
+          } else {
+            await executeBulkDelete()
+          }
+          setPendingDelete(null)
+        }}
+      />
     </div>
   )
 }

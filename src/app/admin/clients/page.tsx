@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslations } from 'next-intl'
+import nextDynamic from 'next/dynamic'
 import { useFeatures } from '@/components/FeaturesProvider'
-import StudioClients from '@/components/studio/clients/StudioClients'
+const StudioClients = nextDynamic(() => import('@/components/studio/clients/StudioClients'))
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'

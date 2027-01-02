@@ -270,7 +270,7 @@ function LoginForm() {
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               {sessionExpired && (
-                <div className="p-3 bg-warning-visible border-2 border-warning-visible rounded-lg">
+                <div role="status" className="p-3 bg-warning-visible border-2 border-warning-visible rounded-lg">
                   <p className="text-sm text-warning font-medium">
                     {t('sessionExpired')}
                   </p>
@@ -278,7 +278,7 @@ function LoginForm() {
               )}
 
               {error && (
-                <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                   <p className="text-sm text-destructive font-medium">{error}</p>
                 </div>
               )}

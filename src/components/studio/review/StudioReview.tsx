@@ -119,8 +119,18 @@ export default function StudioReview({ projectId }: { projectId: string }) {
   }, [picker])
   useEffect(() => {
     if (!project?.videos?.some((v: AdminVideo) => v.status === 'PROCESSING' || v.status === 'UPLOADING')) return
-    const iv = setInterval(() => void loadProject(), 5000)
-    return () => clearInterval(iv)
+    const tick = () => {
+      if (document.visibilityState === 'visible') void loadProject()
+    }
+    const iv = setInterval(tick, 5000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadProject()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(iv)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [project?.videos, loadProject])
 
   const groups = useMemo(() => buildGroups((project?.videos ?? []) as AdminVideo[]), [project?.videos])

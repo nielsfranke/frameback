@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, ReactNode, useCallback, useRef } from 'react'
+import { createContext, useContext, useEffect, useState, ReactNode, useCallback, useMemo, useRef } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { apiFetch } from '@/lib/api-client'
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/lib/token-store'
@@ -41,6 +41,7 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
   const bootstrappedRef = useRef(false)
+  const userRef = useRef<User | null>(null)
   const router = useRouter()
   const pathname = usePathname()
 
@@ -50,14 +51,17 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
       if (response.ok) {
         const data = await response.json()
         if (data.authenticated && data.user) {
+          userRef.current = data.user
           setUser(data.user)
           return
         }
       }
+      userRef.current = null
       setUser(null)
-    } catch (error) {
+    } catch {
+      userRef.current = null
       setUser(null)
-    } finally{
+    } finally {
       setLoading(false)
     }
   }, [])
@@ -85,7 +89,7 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
       }
       clearTokens()
       return false
-    } catch (error) {
+    } catch {
       clearTokens()
       return false
     }
@@ -93,8 +97,8 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
 
   const bootstrap = useCallback(async () => {
     // Only show the full-screen loading gate on initial mount.
-    // Route transitions re-validate silently in the background so the admin tree,
-    // caches, scroll positions, and undo toasts stay mounted.
+    // Once authenticated, avoid re-fetching /api/auth/session on every route change
+    // (401 responses on API calls trigger automatic refresh or redirect via apiFetch).
     if (!bootstrappedRef.current) {
       setLoading(true)
     }
@@ -110,7 +114,8 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
   }, [checkAuth, refreshWithToken])
 
   useEffect(() => {
-    bootstrap()
+    if (bootstrappedRef.current && userRef.current) return
+    void bootstrap()
   }, [bootstrap, pathname])
 
   useEffect(() => {
@@ -119,7 +124,7 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
     }
   }, [requireAuth, loading, user, pathname, router])
 
-  async function logout() {
+  const logout = useCallback(async () => {
     try {
       const refreshToken = getRefreshToken()
       const accessToken = getAccessToken()
@@ -133,10 +138,11 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
         },
         body: JSON.stringify({ refreshToken }),
       })
-    } catch (error) {
+    } catch {
       // Continue with local logout even if API call fails
     }
 
+    userRef.current = null
     setUser(null)
 
     // Clear client-side storage (defense in depth)
@@ -144,41 +150,44 @@ export function AuthProvider({ children, requireAuth = false }: AuthProviderProp
       clearTokens()
       localStorage.removeItem('vitransfer_preferences')
       sessionStorage.clear()
-    } catch (storageError) {
+    } catch {
       // Storage might not be available in some contexts
     }
 
     // Hard redirect to clear all React state and cached pages
     window.location.href = '/login'
-  }
+  }, [])
 
-  function login() {
+  const login = useCallback(() => {
     router.push(`/login?returnUrl=${encodeURIComponent(pathname || '/')}`)
-  }
+  }, [router, pathname])
+
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      loading,
+      login,
+      logout,
+      isAuthenticated: !!user,
+    }),
+    [user, loading, login, logout]
+  )
 
   // SECURITY: Show loading state while checking auth OR when unauthenticated (before redirect)
   // This prevents content flash - NO content should render until auth is confirmed
   if (requireAuth && (loading || !user)) {
     return (
       <div className="flex-1 min-h-0 bg-background flex items-center justify-center">
-        <div className="text-center">
+        <div className="text-center" role="status" aria-live="polite">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
-          <p className="text-muted-foreground">Loading...</p>
+          <p className="text-muted-foreground">…</p>
         </div>
       </div>
     )
   }
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        loading,
-        login,
-        logout,
-        isAuthenticated: !!user,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   )

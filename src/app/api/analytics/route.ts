@@ -30,50 +30,62 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const projects = await prisma.project.findMany({
-      include: {
-        videos: {
-          where: { status: 'READY' },
-        },
-        recipients: {
-          where: { isPrimary: true },
-          take: 1,
-        },
-        sharePageAccesses: {
-          select: {
-            accessMethod: true,
-            ipAddress: true,
+    // SQL-level aggregation avoids loading every SharePageAccess / VideoAnalytics row into Node RAM
+    const [projects, videoCounts, visitAggs, downloadCounts] = await Promise.all([
+      prisma.project.findMany({
+        select: {
+          id: true,
+          title: true,
+          companyName: true,
+          status: true,
+          updatedAt: true,
+          recipients: {
+            where: { isPrimary: true },
+            take: 1,
+            select: { name: true, email: true },
           },
         },
-        analytics: {
-          where: { eventType: 'DOWNLOAD_COMPLETE' },
-          select: {
-            eventType: true,
-          },
-        },
-      },
-      orderBy: {
-        updatedAt: 'desc',
-      },
-    })
+        orderBy: { updatedAt: 'desc' },
+      }),
+      prisma.video.groupBy({
+        by: ['projectId'],
+        where: { status: 'READY' },
+        _count: { _all: true },
+      }),
+      prisma.$queryRaw<Array<{
+        projectId: string
+        totalVisits: bigint
+        uniqueVisits: bigint
+        otpVisits: bigint
+        passwordVisits: bigint
+        guestVisits: bigint
+        noneVisits: bigint
+      }>>`
+        SELECT
+          "projectId",
+          COUNT(*)::bigint AS "totalVisits",
+          COUNT(DISTINCT "ipAddress") FILTER (WHERE "ipAddress" IS NOT NULL AND "ipAddress" <> '')::bigint AS "uniqueVisits",
+          COUNT(*) FILTER (WHERE "accessMethod" = 'OTP')::bigint AS "otpVisits",
+          COUNT(*) FILTER (WHERE "accessMethod" = 'PASSWORD')::bigint AS "passwordVisits",
+          COUNT(*) FILTER (WHERE "accessMethod" = 'GUEST')::bigint AS "guestVisits",
+          COUNT(*) FILTER (WHERE "accessMethod" = 'NONE')::bigint AS "noneVisits"
+        FROM "SharePageAccess"
+        GROUP BY "projectId"
+      `,
+      prisma.videoAnalytics.groupBy({
+        by: ['projectId'],
+        where: { eventType: 'DOWNLOAD_COMPLETE' },
+        _count: { _all: true },
+      }),
+    ])
 
-    const projectsWithAnalytics = projects.map(project => {
-      const totalDownloads = project.analytics.length
+    const videoCountMap = new Map(videoCounts.map((r) => [r.projectId, r._count._all]))
+    const visitMap = new Map(visitAggs.map((r) => [r.projectId, r]))
+    const downloadMap = new Map(downloadCounts.map((r) => [r.projectId, r._count._all]))
+
+    const projectsWithAnalytics = projects.map((project) => {
       const displayName = project.companyName || project.recipients[0]?.name || project.recipients[0]?.email || 'Client'
-
-      // Calculate unique visitors by IP address
-      // (sessionId changes on every re-authentication, so IP is the stable identifier)
-      const uniqueVisitors = new Set(
-        project.sharePageAccesses.map(a => a.ipAddress).filter(Boolean)
-      ).size
-
-      // Count by access method
-      const accessByMethod = {
-        OTP: project.sharePageAccesses.filter(a => a.accessMethod === 'OTP').length,
-        PASSWORD: project.sharePageAccesses.filter(a => a.accessMethod === 'PASSWORD').length,
-        GUEST: project.sharePageAccesses.filter(a => a.accessMethod === 'GUEST').length,
-        NONE: project.sharePageAccesses.filter(a => a.accessMethod === 'NONE').length,
-      }
+      const visits = visitMap.get(project.id)
 
       return {
         id: project.id,
@@ -81,11 +93,16 @@ export async function GET(request: NextRequest) {
         recipientName: displayName,
         recipientEmail: project.companyName ? null : project.recipients[0]?.email || null,
         status: project.status,
-        videoCount: project.videos.length,
-        totalVisits: project.sharePageAccesses.length,
-        uniqueVisits: uniqueVisitors,
-        accessByMethod,
-        totalDownloads,
+        videoCount: videoCountMap.get(project.id) ?? 0,
+        totalVisits: Number(visits?.totalVisits ?? 0),
+        uniqueVisits: Number(visits?.uniqueVisits ?? 0),
+        accessByMethod: {
+          OTP: Number(visits?.otpVisits ?? 0),
+          PASSWORD: Number(visits?.passwordVisits ?? 0),
+          GUEST: Number(visits?.guestVisits ?? 0),
+          NONE: Number(visits?.noneVisits ?? 0),
+        },
+        totalDownloads: downloadMap.get(project.id) ?? 0,
         updatedAt: project.updatedAt,
       }
     })

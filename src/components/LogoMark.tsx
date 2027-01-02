@@ -26,7 +26,7 @@ function LogoMark({
       viewBox="0 0 64 64"
       role={ariaHidden ? 'presentation' : 'img'}
       aria-hidden={ariaHidden}
-      aria-label={ariaHidden ? undefined : `${APP_NAME} logo`}
+      aria-label={ariaHidden ? undefined : APP_NAME}
       className={cn('shrink-0', className)}
     >
       <rect width="64" height="64" rx="14" fill="var(--logo-bg)" />

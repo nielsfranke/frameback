@@ -290,6 +290,7 @@ export async function processPreview(
     watermarkOpacity: settings.watermarkOpacity,
     watermarkFontSize: settings.watermarkFontSize as any,
     applyLut: settings.applyLut,
+    duration,
     onProgress: (() => {
       let lastWrite = 0
       let writing = false

@@ -208,7 +208,7 @@ function DeviceAuthForm() {
               <CardContent>
                 <div className="space-y-4">
                   {error && (
-                    <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                    <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                       <p className="text-sm text-destructive font-medium">{error}</p>
                     </div>
                   )}
@@ -294,7 +294,7 @@ function DeviceAuthForm() {
               <CardContent>
                 <div className="space-y-4">
                   {error && (
-                    <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                    <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                       <p className="text-sm text-destructive font-medium">{error}</p>
                     </div>
                   )}

@@ -26,7 +26,7 @@ export default function NewProjectPage() {
   const ts = useTranslations('studio')
   const toast = useToast()
   const { studioV2 } = useFeatures()
-  const { folders } = useStudioData()
+  const { folders, reload: reloadStudio } = useStudioData()
   // studio: folder for the new project (suggested from the client, always changeable)
   const [folderId, setFolderId] = useState<string>('')
   const [folderTouched, setFolderTouched] = useState(false)
@@ -150,6 +150,7 @@ export default function NewProjectPage() {
         // the project exists either way; a failed move is reported, not swallowed
         try { await apiPost('/api/folders/move', { projectIds: [project.id], folderId }) } catch { toast(ts('folderMoveFailed')) }
       }
+      if (studioV2) void reloadStudio()
       router.push(`/admin/projects/${project.id}`)
     } catch {
       setSubmitError(t('failedToCreateProject'))
@@ -205,7 +206,12 @@ export default function NewProjectPage() {
                 recipientName={recipientName}
                 onRecipientNameChange={setRecipientName}
                 recipientEmail={recipientEmail}
-                onRecipientEmailChange={setRecipientEmail}
+                onRecipientEmailChange={(email) => {
+                  setRecipientEmail(email)
+                  if (!email.trim() && authMode !== 'PASSWORD') {
+                    setAuthMode('PASSWORD')
+                  }
+                }}
                 disabled={loading}
               />
 
@@ -467,16 +473,15 @@ export default function NewProjectPage() {
                 </div>
               )}
 
-              <div className="flex gap-3 pt-4">
+              <div className="flex flex-wrap gap-3 pt-4">
                 <Button
                   type="submit"
                   variant="default"
                   size="lg"
                   disabled={loading}
-                  aria-label={loading ? tc('creating') : t('createProject')}
                 >
-                  <Plus className="w-4 h-4 sm:mr-2" />
-                  <span className="hidden sm:inline">{loading ? tc('creating') : t('createProject')}</span>
+                  <Plus className="w-4 h-4 mr-2" />
+                  <span>{loading ? tc('creating') : t('createProject')}</span>
                 </Button>
                 <Button
                   type="button"
@@ -484,10 +489,9 @@ export default function NewProjectPage() {
                   size="lg"
                   onClick={() => router.push('/admin/projects')}
                   disabled={loading}
-                  aria-label={tc('cancel')}
                 >
-                  <X className="w-4 h-4 sm:mr-2" />
-                  <span className="hidden sm:inline">{tc('cancel')}</span>
+                  <X className="w-4 h-4 mr-2" />
+                  <span>{tc('cancel')}</span>
                 </Button>
               </div>
             </form>

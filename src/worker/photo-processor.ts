@@ -17,6 +17,10 @@ const THUMBNAIL_QUALITY = 75
 const PREVIEW_SIZE = 2048 // longest edge — lightbox rendition, originals are download-only
 const PREVIEW_QUALITY = 82
 
+// Bound libvips memory and thread pool inside Docker workers to prevent OOM on parallel photo uploads
+sharp.concurrency(2)
+sharp.cache({ memory: 64, files: 10 })
+
 /**
  * Process uploaded photo - validate magic bytes, extract dimensions,
  * generate webp thumbnail. Called after upload completes.

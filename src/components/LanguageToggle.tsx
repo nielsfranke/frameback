@@ -54,7 +54,8 @@ export default function LanguageToggle({ onChange }: LanguageToggleProps) {
       }
 
       // Priority: localStorage > browser language > admin default
-      const saved = localStorage.getItem('shareLanguage')
+      let saved: string | null = null
+      try { saved = localStorage.getItem('shareLanguage') } catch {}
       if (saved && locales.some(l => l.code === saved)) {
         applyInitial(saved)
         return
@@ -82,7 +83,7 @@ export default function LanguageToggle({ onChange }: LanguageToggleProps) {
     const nextLocale = availableLocales[nextIndex].code
 
     setLocale(nextLocale)
-    localStorage.setItem('shareLanguage', nextLocale)
+    try { localStorage.setItem('shareLanguage', nextLocale) } catch {}
     onChange?.(nextLocale)
 
     // Dispatch event for ShareLocaleProvider to pick up
@@ -101,7 +102,7 @@ export default function LanguageToggle({ onChange }: LanguageToggleProps) {
     <button
       type="button"
       onClick={cycleLanguage}
-      className="p-2 rounded-lg border border-border bg-background hover:bg-accent hover:text-accent-foreground transition-colors shadow-sm flex items-center gap-1.5"
+      className="p-2 rounded-lg border border-border bg-background hover:bg-accent hover:text-accent-foreground transition-colors shadow-sm flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       aria-label={currentLocale?.name || label}
       title={currentLocale?.name || label}
     >

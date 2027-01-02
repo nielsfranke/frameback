@@ -21,6 +21,7 @@ import { apiPatch, apiPost } from '@/lib/api-client'
 import { logError } from '@/lib/logging'
 import Link from 'next/link'
 import { ArrowLeft, Save, RefreshCw, Copy, Check, Calendar, FileText, Users, Share2, Video, Shield } from 'lucide-react'
+import { useStudioData } from '@/components/studio/StudioData'
 import { cn } from '@/lib/utils'
 import { useTranslations } from 'next-intl'
 
@@ -72,6 +73,7 @@ export default function ProjectSettingsPage() {
   const t = useTranslations('projects')
   const tr = useTranslations('review')
   const tc = useTranslations('common')
+  const { reload: reloadStudio } = useStudioData()
   const projectId = params?.id as string
 
   const [project, setProject] = useState<Project | null>(null)
@@ -402,6 +404,7 @@ export default function ProjectSettingsPage() {
       }
 
       router.refresh()
+      void reloadStudio()
 
       setShowReprocessModal(false)
       setPendingUpdates(null)

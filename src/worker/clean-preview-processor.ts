@@ -87,6 +87,7 @@ async function processCleanPreview(job: Job<CleanPreviewJob>): Promise<void> {
       height: dimensions.height,
       watermarkText: undefined, // No watermark for clean preview!
       applyLut: video.project?.applyPreviewLut ?? true,
+      duration: metadata.duration,
       onProgress: (progress) => {
         debugLog(`Transcode progress: ${(progress * 100).toFixed(1)}%`)
         void job.updateProgress(Math.round(progress * 100)).catch(() => {

@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import {
   Dialog,
   DialogContent,
@@ -88,6 +89,14 @@ export default function SecurityEventsClient() {
   const [rateLimits, setRateLimits] = useState<RateLimitEntry[]>([])
   const [showRateLimitsModal, setShowRateLimitsModal] = useState(false)
   const [showCleanupModal, setShowCleanupModal] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string
+    description: string
+    destructive?: boolean
+    onConfirm: () => Promise<void>
+  } | null>(null)
+  const statsCountRef = useRef(0)
   // "Now" snapshot for lockout-active checks. Updated every 30s and on modal open
   // so we don't call Date.now() during render (purity rule).
   const [nowMs, setNowMs] = useState<number>(0)
@@ -97,6 +106,16 @@ export default function SecurityEventsClient() {
     const interval = setInterval(() => setNowMs(Date.now()), 30 * 1000)
     return () => clearInterval(interval)
   }, [showRateLimitsModal])
+
+  const handleTypeFilterChange = useCallback((next: Set<string>) => {
+    setTypeFilter(next)
+    setPagination((p) => (p.page === 1 ? p : { ...p, page: 1 }))
+  }, [])
+
+  const handleSeverityFilterChange = useCallback((next: Set<string>) => {
+    setSeverityFilter(next)
+    setPagination((p) => (p.page === 1 ? p : { ...p, page: 1 }))
+  }, [])
 
   const loadEvents = useCallback(async () => {
     setLoading(true)
@@ -115,7 +134,7 @@ export default function SecurityEventsClient() {
       })
 
       // Send comma-separated values if filtering (not showing all)
-      if (typeFilter !== null && typeFilter.size > 0 && typeFilter.size < stats.length) {
+      if (typeFilter !== null && typeFilter.size > 0 && (statsCountRef.current === 0 || typeFilter.size < statsCountRef.current)) {
         params.append('type', Array.from(typeFilter).join(','))
       }
       if (severityFilter.size > 0 && severityFilter.size < SEVERITY_OPTIONS.length) {
@@ -126,6 +145,7 @@ export default function SecurityEventsClient() {
       if (!response.ok) throw new Error(t('failedToLoadEvents'))
 
       const data: SecurityEventsResponse = await response.json()
+      statsCountRef.current = data.stats.length
       setEvents(data.events)
       setPagination(data.pagination)
       setStats(data.stats)
@@ -136,10 +156,11 @@ export default function SecurityEventsClient() {
       }
     } catch (error) {
       logError('Error loading security events:', error)
+      setFeedback({ type: 'error', text: t('failedToLoadEvents') })
     } finally {
       setLoading(false)
     }
-  }, [pagination.page, pagination.limit, typeFilter, severityFilter, stats.length, SEVERITY_OPTIONS.length, t])
+  }, [pagination.page, pagination.limit, typeFilter, severityFilter, SEVERITY_OPTIONS.length, t])
 
   const loadRateLimits = useCallback(async () => {
     try {
@@ -153,40 +174,43 @@ export default function SecurityEventsClient() {
     }
   }, [t])
 
-  const handleUnblockRateLimit = async (key: string) => {
-    if (!confirm(t('unblockConfirm'))) {
-      return
-    }
-
-    try {
-      const data = await apiDelete('/api/security/rate-limits', {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key })
-      })
-
-      alert(data.message)
-      loadRateLimits()
-    } catch (error) {
-      alert(t('failedToUnblock'))
-    }
+  const handleUnblockRateLimit = (key: string) => {
+    setPendingConfirm({
+      title: t('unblock'),
+      description: t('unblockConfirm'),
+      onConfirm: async () => {
+        try {
+          const data = await apiDelete('/api/security/rate-limits', {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key })
+          })
+          setFeedback({ type: 'success', text: data.message })
+          await loadRateLimits()
+        } catch {
+          setFeedback({ type: 'error', text: t('failedToUnblock') })
+        }
+      },
+    })
   }
 
-  const handleClearAllRateLimits = async () => {
-    if (!confirm(t('clearAllConfirm'))) {
-      return
-    }
-
-    try {
-      const data = await apiDelete('/api/security/rate-limits', {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clearAll: true })
-      })
-
-      alert(data.message)
-      loadRateLimits()
-    } catch (error) {
-      alert(t('failedToClearAll'))
-    }
+  const handleClearAllRateLimits = () => {
+    setPendingConfirm({
+      title: t('clearAllRateLimits'),
+      description: t('clearAllConfirm'),
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          const data = await apiDelete('/api/security/rate-limits', {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clearAll: true })
+          })
+          setFeedback({ type: 'success', text: data.message })
+          await loadRateLimits()
+        } catch {
+          setFeedback({ type: 'error', text: t('failedToClearAll') })
+        }
+      },
+    })
   }
 
   useEffect(() => {
@@ -216,32 +240,31 @@ export default function SecurityEventsClient() {
     })
   }
 
-  const handleDeleteOld = async (days: number) => {
-    let confirmMessage
-    if (days === 0) {
-      confirmMessage = t('deleteAllConfirm')
-    } else {
-      confirmMessage = t('deleteOlderConfirm', { days })
-    }
+  const handleDeleteOld = (days: number) => {
+    const confirmMessage = days === 0
+      ? t('deleteAllConfirm')
+      : t('deleteOlderConfirm', { days })
 
-    if (!confirm(confirmMessage)) {
-      return
-    }
-
-    setDeleting(true)
-    try {
-      const data = await apiDelete('/api/security/events', {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ olderThan: days })
-      })
-
-      alert(data.message)
-      loadEvents()
-    } catch (error) {
-      alert(t('failedToDeleteEvents'))
-    } finally {
-      setDeleting(false)
-    }
+    setPendingConfirm({
+      title: t('deleteEvents'),
+      description: confirmMessage,
+      destructive: true,
+      onConfirm: async () => {
+        setDeleting(true)
+        try {
+          const data = await apiDelete('/api/security/events', {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ olderThan: days })
+          })
+          setFeedback({ type: 'success', text: data.message })
+          await loadEvents()
+        } catch {
+          setFeedback({ type: 'error', text: t('failedToDeleteEvents') })
+        } finally {
+          setDeleting(false)
+        }
+      },
+    })
   }
 
   return (
@@ -257,6 +280,26 @@ export default function SecurityEventsClient() {
           </p>
         </div>
 
+        {feedback && (
+          <div
+            role={feedback.type === 'error' ? 'alert' : 'status'}
+            className={`mb-4 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm ${
+              feedback.type === 'error'
+                ? 'border-destructive/30 bg-destructive-visible text-destructive'
+                : 'border-success/30 bg-success-visible text-success'
+            }`}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs underline opacity-80 hover:opacity-100"
+            >
+              {tc('close')}
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-end gap-2 mb-3">
           <FilterDropdown
             groups={[
@@ -265,14 +308,14 @@ export default function SecurityEventsClient() {
                 label: t('eventType'),
                 options: stats.map(s => ({ value: s.type, label: formatSecurityEventType(s.type) })),
                 selected: typeFilter ?? new Set(),
-                onChange: setTypeFilter,
+                onChange: handleTypeFilterChange,
               },
               {
                 key: 'severity',
                 label: t('severity'),
                 options: SEVERITY_OPTIONS,
                 selected: severityFilter,
-                onChange: setSeverityFilter,
+                onChange: handleSeverityFilterChange,
               },
             ]}
           />
@@ -632,6 +675,17 @@ export default function SecurityEventsClient() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!pendingConfirm}
+        onOpenChange={(open) => { if (!open) setPendingConfirm(null) }}
+        title={pendingConfirm?.title ?? ''}
+        description={pendingConfirm?.description}
+        destructive={pendingConfirm?.destructive}
+        onConfirm={async () => {
+          if (pendingConfirm) await pendingConfirm.onConfirm()
+        }}
+      />
     </div>
   )
 }

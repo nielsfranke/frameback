@@ -4,6 +4,7 @@
 - **German UI & Email Tone:** Always use informal **"Du"** consistently across all German texts in `src/locales/de.json` (share view, client portal, emails, privacy banner, tutorials). Keep `src/locales/de.json` and `src/locales/en.json` strictly key-synchronized.
 - **Older Video Versions in Client Review:** In `src/components/frameback-share/FramebackShareView.tsx`, a client's own comments stay visually marked (`isMine`), while editing and deleting are read-only on older superseded versions (`isOld`) to preserve review history.
 - **Dialogs in Studio/Admin:** Use `ConfirmDialog` and `PromptDialog` (`src/components/studio/ConfirmDialog.tsx`) instead of browser `window.confirm`, `window.prompt`, or `window.alert`.
+- **Accent Palette & Live Theme Updates:** `src/lib/accent-colors.ts` is the single source of truth for all 10 accent presets (WCAG AA >= 4.5:1 in light and dark mode, reused by `AppearanceSection`, `AccentColorProvider`, `brand.ts`, `logo-png`, and `email.ts`). Root layout SSR passes `initialAccentColor`/`initialDefaultTheme` via `React.cache()`, and settings saves dispatch `window.dispatchEvent(new CustomEvent('appearance-settings-updated', { detail: { accentColor, defaultTheme } }))` for live updates without extra mount fetches.
 - **Local Verification without Live DB:**
   - `DATABASE_URL=postgresql://dummy:dummy@localhost:5432/dummy npx prisma validate`
   - `npx tsc --noEmit`

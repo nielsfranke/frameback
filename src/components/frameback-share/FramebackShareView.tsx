@@ -60,14 +60,26 @@ const statusDot: Record<Status, string> = {
   draft: 'text-muted-foreground', ready: 'text-primary', changes: 'text-warning', approved: 'text-success',
 }
 
-// Same allowlist as the legacy MessageBubble (content is sanitized server-side too)
-const safeHtml = (html: string) => DOMPurify.sanitize(html, {
-  ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'a', 'p', 'br', 'ul', 'ol', 'li'],
-  ALLOWED_ATTR: ['href', 'target', 'rel'],
-  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):)/i,
-  ALLOW_DATA_ATTR: false,
-  FORCE_BODY: true,
-})
+// Bounded cache for sanitized comment HTML so playback ticks never re-run DOMPurify on unchanged text
+const SAFE_HTML_CACHE = new Map<string, string>()
+const SAFE_HTML_CACHE_MAX = 500
+const safeHtml = (html: string): string => {
+  const hit = SAFE_HTML_CACHE.get(html)
+  if (hit !== undefined) return hit
+  const sanitized = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'a', 'p', 'br', 'ul', 'ol', 'li'],
+    ALLOWED_ATTR: ['href', 'target', 'rel'],
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):)/i,
+    ALLOW_DATA_ATTR: false,
+    FORCE_BODY: true,
+  })
+  if (SAFE_HTML_CACHE.size >= SAFE_HTML_CACHE_MAX) {
+    const firstKey = SAFE_HTML_CACHE.keys().next().value
+    if (firstKey !== undefined) SAFE_HTML_CACHE.delete(firstKey)
+  }
+  SAFE_HTML_CACHE.set(html, sanitized)
+  return sanitized
+}
 /** Stored content is sanitized HTML; the edit box works with plain text. */
 const toPlainText = (html: string) =>
   typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(html, 'text/html').body.textContent || '' : html
@@ -137,6 +149,13 @@ export default function FramebackShareView({
   const [urlAttempt, setUrlAttempt] = useState(0)
   const [posters, setPosters] = useState<Record<string, string | null>>({})
   const [time, setTime] = useState(0)
+  const exactTimeRef = useRef(0)
+  const handlePlayerTime = useCallback((sec: number) => {
+    exactTimeRef.current = sec
+    // Only re-render UI when the displayed whole second changes (1 Hz instead of 4 Hz)
+    const whole = Math.floor(sec)
+    setTime((prev) => (prev === whole ? prev : whole))
+  }, [])
 
   // Deep-link support for ?t=<seconds> and ?comment=<id> (applied independently once ready)
   const deepLinkTimeAppliedRef = useRef(false)
@@ -148,6 +167,7 @@ export default function FramebackShareView({
     let cancelled = false
     setUrls(null)
     setUrlError(null)
+    exactTimeRef.current = 0
     setTime(0)
     loadVideoUrls(slug, shareToken, selected, defaultQuality)
       .then((u) => {
@@ -364,7 +384,7 @@ export default function FramebackShareView({
           projectId: project.id,
           videoId: selected.id,
           videoVersion: selected.version,
-          timecode: secondsToTimecode(withTime ? time : 0, fps),
+          timecode: secondsToTimecode(withTime ? exactTimeRef.current : 0, fps),
           content,
           isInternal: false,
           authorName: name || undefined,
@@ -769,7 +789,7 @@ export default function FramebackShareView({
               markers={markers}
               showPreviewBadge={!selected.approved || isOld}
               vertical={!!selected.height && !!selected.width && selected.height > selected.width}
-              onTime={setTime}
+              onTime={handlePlayerTime}
               onMarker={(id) => { const c = versionComments.find((x) => x.id === id); if (c) jumpTo(c) }}
               activeMarkerId={highlight}
             />

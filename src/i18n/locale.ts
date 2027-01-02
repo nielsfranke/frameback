@@ -8,20 +8,38 @@ export const LOCALE_NAMES: Record<string, string> = {
   de: 'Deutsch',
 }
 
+const LOCALE_CACHE_TTL_MS = 60_000
+let cachedLocale: string | null = null
+let cachedLocaleExpiresAt = 0
+
+/** Clear the in-memory locale cache (called when admin updates language in settings). */
+export function invalidateLocaleCache(): void {
+  cachedLocale = null
+  cachedLocaleExpiresAt = 0
+}
+
 /**
- * Get the configured language from the database.
+ * Get the configured language from the database (cached for 60s to avoid hitting
+ * PostgreSQL on every single API request, thumbnail, and video range chunk).
  * Falls back to 'en' if not set or on error.
  */
 export async function getConfiguredLocale(): Promise<string> {
+  const now = Date.now()
+  if (cachedLocale && now < cachedLocaleExpiresAt) {
+    return cachedLocale
+  }
   try {
     const settings = await prisma.settings.findUnique({
       where: { id: 'default' },
       select: { language: true },
     })
     const lang = settings?.language
-    return lang && (SUPPORTED_LOCALES as readonly string[]).includes(lang) ? lang : 'en'
+    const resolved = lang && (SUPPORTED_LOCALES as readonly string[]).includes(lang) ? lang : 'en'
+    cachedLocale = resolved
+    cachedLocaleExpiresAt = now + LOCALE_CACHE_TTL_MS
+    return resolved
   } catch {
-    return 'en'
+    return cachedLocale || 'en'
   }
 }
 

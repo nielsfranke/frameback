@@ -71,7 +71,7 @@ export default function ForgotPasswordPage() {
             <CardContent>
               <form onSubmit={handleSubmit} className="space-y-4">
                 {status === 'success' && (
-                  <div className="p-3 bg-success-visible border-2 border-success-visible rounded-lg">
+                  <div role="status" className="p-3 bg-success-visible border-2 border-success-visible rounded-lg">
                     <p className="text-sm text-success font-medium flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
                       {message}
@@ -80,7 +80,7 @@ export default function ForgotPasswordPage() {
                 )}
 
                 {status === 'error' && (
-                  <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                  <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                     <p className="text-sm text-destructive font-medium flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                       {message}

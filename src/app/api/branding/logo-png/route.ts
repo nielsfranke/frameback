@@ -7,6 +7,7 @@ import fs from 'fs/promises'
 import sharp from 'sharp'
 import { getConfiguredLocale, loadLocaleMessages } from '@/i18n/locale'
 import { logError } from '@/lib/logging'
+import { ACCENT_COLORS, isAccentColorKey } from '@/lib/accent-colors'
 
 
 export const runtime = 'nodejs'
@@ -14,21 +15,7 @@ export const dynamic = 'force-dynamic'
 
 const STORAGE_PATH = 'branding/logo.svg'
 const CACHE_PATH = 'branding/logo.png'
-const DEFAULT_CACHE_PREFIX = 'branding/default-logo-'
-
-// Accent color hex values (must match email.ts)
-const ACCENT_COLOR_HEX: Record<string, string> = {
-  blue: '#007AFF',
-  purple: '#8B5CF6',
-  green: '#22C55E',
-  orange: '#F97316',
-  red: '#EF4444',
-  pink: '#EC4899',
-  teal: '#14B8A6',
-  amber: '#F59E0B',
-  stone: '#9d9487',
-  gold: '#DEC091',
-}
+const DEFAULT_CACHE_PREFIX = 'branding/default-logo-v2-'
 
 /**
  * Generate default Frameback logo SVG with accent color for email clients (no CSS variables)
@@ -128,8 +115,9 @@ export async function GET() {
       where: { id: 'default' },
       select: { accentColor: true },
     })
-    const accentKey = settings?.accentColor || 'blue'
-    const accentHex = ACCENT_COLOR_HEX[accentKey] || ACCENT_COLOR_HEX.blue
+    const rawAccent = settings?.accentColor
+    const accentKey = rawAccent && isAccentColorKey(rawAccent) ? rawAccent : 'blue'
+    const accentHex = ACCENT_COLORS[accentKey].preview
     
     const defaultCachePath = getFilePath(`${DEFAULT_CACHE_PREFIX}${accentKey}.png`)
     try {

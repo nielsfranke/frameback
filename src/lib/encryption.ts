@@ -67,21 +67,32 @@ function validateEncryptionKey(): void {
   }
 }
 
+let cachedDerivedKey: Buffer | null = null
+let cachedKeyInput: string | null = null
+
 /**
- * Derive encryption key using scrypt (Key Derivation Function)
+ * Derive encryption key using scrypt (Key Derivation Function).
+ * Cached in module scope since ENCRYPTION_KEY and salt are constants,
+ * avoiding synchronous scrypt CPU blocking on every encrypt()/decrypt() call.
  */
 function getEncryptionKey(): Buffer {
+  if (cachedDerivedKey && cachedKeyInput === ENCRYPTION_KEY) {
+    return cachedDerivedKey
+  }
+
   const crypto = getCrypto()
 
   // Fixed salt for deterministic key derivation
   const salt = 'vitransfer-encryption-v1'
 
   // N=1024, r=8, p=1 provides good security with minimal performance impact
-  return crypto.scryptSync(ENCRYPTION_KEY, salt, 32, {
+  cachedDerivedKey = crypto.scryptSync(ENCRYPTION_KEY, salt, 32, {
     N: 1024,
     r: 8,
     p: 1
   })
+  cachedKeyInput = ENCRYPTION_KEY
+  return cachedDerivedKey
 }
 
 /**

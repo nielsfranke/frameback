@@ -13,6 +13,9 @@ import { replacePlaceholders } from '@/lib/email-template-system'
 import { processTemplateContent, processButtonSyntax, sanitizeSubjectValues, getEmailBrand } from '@/lib/email'
 import { isBlockedSsrfHost, isSafePushEndpoint, notificationUrlSchema } from '@/lib/validation'
 import { generateICalFeed } from '@/lib/ical'
+import { ACCENT_COLORS, isAccentColorKey } from '@/lib/accent-colors'
+import { encrypt, decrypt } from '@/lib/encryption'
+import { invalidateLocaleCache } from '@/i18n/locale'
 
 describe('Paket 1: resolveSingleUploadTarget', () => {
   it('accepts exactly one target identifier', () => {
@@ -181,5 +184,83 @@ describe('Paket B: iCal feed escaping & UTC DTEND', () => {
     expect(ics).not.toContain('\r\nSUMMARY:Injected')
     expect(ics).toContain('DTSTART;VALUE=DATE:20260328')
     expect(ics).toContain('DTEND;VALUE=DATE:20260329')
+  })
+})
+
+function hslToRelativeLuminance(hsl: string): number {
+  const [hStr, sStr, lStr] = hsl.trim().split(/\s+/)
+  const h = Number.parseFloat(hStr) / 360
+  const s = Number.parseFloat(sStr) / 100
+  const l = Number.parseFloat(lStr) / 100
+
+  const hue2rgb = (p: number, q: number, t: number) => {
+    let tt = t
+    if (tt < 0) tt += 1
+    if (tt > 1) tt -= 1
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt
+    if (tt < 1 / 2) return q
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6
+    return p
+  }
+
+  let r: number
+  let g: number
+  let b: number
+  if (s === 0) {
+    r = g = b = l
+  } else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+    const p = 2 * l - q
+    r = hue2rgb(p, q, h + 1 / 3)
+    g = hue2rgb(p, q, h)
+    b = hue2rgb(p, q, h - 1 / 3)
+  }
+
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+}
+
+function contrastRatio(hslA: string, hslB: string): number {
+  const l1 = hslToRelativeLuminance(hslA)
+  const l2 = hslToRelativeLuminance(hslB)
+  const lighter = Math.max(l1, l2)
+  const darker = Math.min(l1, l2)
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+describe('Paket D & E: Accent palette WCAG AA contrast & centralization', () => {
+  it('ensures every accent preset meets WCAG AA (>= 4.5:1) in both light and dark modes', () => {
+    for (const [key, preset] of Object.entries(ACCENT_COLORS)) {
+      expect(isAccentColorKey(key)).toBe(true)
+      const lightButtonContrast = contrastRatio(preset.light, preset.lightFg)
+      const darkButtonContrast = contrastRatio(preset.dark, preset.darkFg)
+      const darkCardContrast = contrastRatio(preset.dark, '0 0% 12%')
+      expect(lightButtonContrast, `${key} light button contrast`).toBeGreaterThanOrEqual(4.5)
+      expect(darkButtonContrast, `${key} dark button contrast`).toBeGreaterThanOrEqual(4.5)
+      expect(darkCardContrast, `${key} dark card contrast`).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('uses centralized ACCENT_COLORS hex in email branding', () => {
+    expect(getEmailBrand('gold').accent).toBe(ACCENT_COLORS.gold.preview)
+    expect(getEmailBrand('nonexistent').accent).toBe(ACCENT_COLORS.blue.preview)
+  })
+})
+
+describe('Paket D: Cached scrypt encryption & locale cache invalidation', () => {
+  const originalKey = process.env.ENCRYPTION_KEY
+  afterEach(() => {
+    if (originalKey === undefined) delete process.env.ENCRYPTION_KEY
+    else process.env.ENCRYPTION_KEY = originalKey
+  })
+
+  it('round-trips encrypt/decrypt cleanly using the cached derived key', () => {
+    process.env.ENCRYPTION_KEY = 'a'.repeat(32)
+    const c1 = encrypt('super-secret-value')
+    const c2 = encrypt('super-secret-value')
+    expect(c1).not.toBe(c2) // unique random IVs
+    expect(decrypt(c1)).toBe('super-secret-value')
+    expect(decrypt(c2)).toBe('super-secret-value')
+    expect(() => invalidateLocaleCache()).not.toThrow()
   })
 })

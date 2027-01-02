@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
+import { ConfirmDialog } from './studio/ConfirmDialog'
 import { Mail, Edit, Trash2, Plus, Star, Check, Bell, BellOff, User } from 'lucide-react'
 import { apiFetch, apiPost, apiPatch, apiDelete } from '@/lib/api-client'
 
@@ -40,6 +41,7 @@ export function RecipientManager({ projectId, companyId, onError, onRecipientsCh
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editEmail, setEditEmail] = useState('')
   const [editName, setEditName] = useState('')
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
 
   const loadRecipients = useCallback(async () => {
     setLoading(true)
@@ -138,16 +140,19 @@ export function RecipientManager({ projectId, companyId, onError, onRecipientsCh
     }
   }
 
-  const deleteRecipient = async (recipientId: string) => {
-    if (!confirm(t('removeConfirm'))) {
-      return
-    }
+  const deleteRecipient = (recipientId: string) => {
+    setDeleteTargetId(recipientId)
+  }
 
+  const confirmDeleteRecipient = async () => {
+    if (!deleteTargetId) return
     try {
-      await apiDelete(`/api/projects/${projectId}/recipients/${recipientId}`)
+      await apiDelete(`/api/projects/${projectId}/recipients/${deleteTargetId}`)
       await loadRecipients()
     } catch (error) {
       onError(error instanceof Error ? error.message : t('failedToDelete'))
+    } finally {
+      setDeleteTargetId(null)
     }
   }
 
@@ -230,6 +235,8 @@ export function RecipientManager({ projectId, companyId, onError, onRecipientsCh
           size="sm"
           onClick={() => setShowAddForm(true)}
           disabled={showAddForm}
+          aria-label={t('addRecipient')}
+          title={t('addRecipient')}
         >
           <Plus className="w-4 h-4 sm:mr-2" />
           <span className="hidden sm:inline">{t('addRecipient')}</span>
@@ -449,6 +456,16 @@ export function RecipientManager({ projectId, companyId, onError, onRecipientsCh
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={!!deleteTargetId}
+        onOpenChange={(open) => { if (!open) setDeleteTargetId(null) }}
+        title={tc('delete')}
+        description={t('removeConfirm')}
+        confirmLabel={tc('delete')}
+        destructive
+        onConfirm={confirmDeleteRecipient}
+      />
     </div>
   )
 }

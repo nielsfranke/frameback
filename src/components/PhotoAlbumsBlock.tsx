@@ -10,6 +10,7 @@ import { Button } from './ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
 import { Input } from './ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from './ui/dialog'
+import { ConfirmDialog } from './studio/ConfirmDialog'
 import type { GalleryPhoto } from './PhotoGrid'
 import PhotoLightbox from './PhotoLightbox'
 import { usePhotoUploadQueue } from '@/hooks/usePhotoUploadQueue'
@@ -149,10 +150,12 @@ export default function PhotoAlbumsBlock({ projectId, sortMode = 'date', onCount
     if (pageCount > 0 && photoPage >= pageCount) setPhotoPage(pageCount - 1)
   }, [photoPage, pageCount])
 
-  // Poll while thumbnails on this page are still being generated
+  // Poll while thumbnails on this page are still being generated (paused when tab is hidden)
   useEffect(() => {
     if (!selectedAlbum || !photos.some(p => !p.hasThumbnail)) return
-    const interval = setInterval(() => fetchPhotos(selectedAlbum.id, photoPage), 4000)
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchPhotos(selectedAlbum.id, photoPage)
+    }, 4000)
     return () => clearInterval(interval)
   }, [selectedAlbum, photos, photoPage, fetchPhotos])
 
@@ -220,24 +223,43 @@ export default function PhotoAlbumsBlock({ projectId, sortMode = 'date', onCount
     }
   }
 
-  const handleDeleteAlbum = async () => {
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [confirmState, setConfirmState] = useState<{
+    title: string
+    description: string
+    onConfirm: () => Promise<void>
+  } | null>(null)
+
+  const handleDeleteAlbum = () => {
     if (!selectedAlbum) return
-    if (!confirm(t('confirmDeleteAlbum'))) return
-    try {
-      const res = await apiFetch(`/api/projects/${projectId}/photo-albums/${selectedAlbum.id}`, {
-        method: 'DELETE',
-      })
-      if (res.ok) {
-        setSelectedAlbum(null)
-        await fetchAlbums()
-      }
-    } catch (error) {
-      logError('Error deleting album:', error)
-    }
+    const targetAlbum = selectedAlbum
+    setConfirmState({
+      title: t('deleteAlbum'),
+      description: t('confirmDeleteAlbum'),
+      onConfirm: async () => {
+        setActionError(null)
+        try {
+          const res = await apiFetch(`/api/projects/${projectId}/photo-albums/${targetAlbum.id}`, {
+            method: 'DELETE',
+          })
+          if (res.ok) {
+            setSelectedAlbum(null)
+            await fetchAlbums()
+          } else {
+            const data = await res.json().catch(() => ({}))
+            setActionError(data?.error || tc('error'))
+          }
+        } catch (error) {
+          logError('Error deleting album:', error)
+          setActionError(tc('error'))
+        }
+      },
+    })
   }
 
   const handleSetCover = async (photo: GalleryPhoto) => {
     if (!selectedAlbum) return
+    setActionError(null)
     try {
       const res = await apiFetch(`/api/projects/${projectId}/photo-albums/${selectedAlbum.id}`, {
         method: 'PATCH',
@@ -247,31 +269,47 @@ export default function PhotoAlbumsBlock({ projectId, sortMode = 'date', onCount
       if (res.ok) {
         setSelectedAlbum(prev => prev ? { ...prev, coverPhotoId: photo.id } : prev)
         fetchAlbums()
+      } else {
+        const data = await res.json().catch(() => ({}))
+        setActionError(data?.error || tc('error'))
       }
     } catch (error) {
       logError('Error setting album cover:', error)
+      setActionError(tc('error'))
     }
   }
 
-  const handleDeletePhoto = async (photo: GalleryPhoto) => {
+  const handleDeletePhoto = (photo: GalleryPhoto) => {
     if (!selectedAlbum) return
-    if (!confirm(t('confirmDeletePhoto'))) return
-    setDeletingId(photo.id)
-    try {
-      const res = await apiFetch(
-        `/api/projects/${projectId}/photo-albums/${selectedAlbum.id}/photos/${photo.id}`,
-        { method: 'DELETE' }
-      )
-      if (res.ok) {
-        setPhotos(prev => prev.filter(p => p.id !== photo.id))
-        setTotalPhotos(prev => Math.max(0, prev - 1))
-        fetchAlbums()
-      }
-    } catch (error) {
-      logError('Error deleting photo:', error)
-    } finally {
-      setDeletingId(null)
-    }
+    const targetAlbumId = selectedAlbum.id
+    const targetPage = photoPage
+    setConfirmState({
+      title: tc('delete'),
+      description: t('confirmDeletePhoto'),
+      onConfirm: async () => {
+        setDeletingId(photo.id)
+        setActionError(null)
+        try {
+          const res = await apiFetch(
+            `/api/projects/${projectId}/photo-albums/${targetAlbumId}/photos/${photo.id}`,
+            { method: 'DELETE' }
+          )
+          if (res.ok) {
+            setPhotos(prev => prev.filter(p => p.id !== photo.id))
+            setTotalPhotos(prev => Math.max(0, prev - 1))
+            await Promise.all([fetchPhotos(targetAlbumId, targetPage), fetchAlbums()])
+          } else {
+            const data = await res.json().catch(() => ({}))
+            setActionError(data?.error || tc('error'))
+          }
+        } catch (error) {
+          logError('Error deleting photo:', error)
+          setActionError(tc('error'))
+        } finally {
+          setDeletingId(null)
+        }
+      },
+    })
   }
 
   // ── Drag & drop ───────────────────────────────────────────────────────────
@@ -398,6 +436,11 @@ export default function PhotoAlbumsBlock({ projectId, sortMode = 'date', onCount
       onDragLeave={handleDragLeave}
       onDrop={selectedAlbum ? handleAlbumDrop : handleOverviewDrop}
     >
+      {actionError && (
+        <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive-visible px-3 py-2 text-xs text-destructive">
+          {actionError}
+        </div>
+      )}
       {isDragOver && (
         <div className="px-3 py-2 rounded-lg border border-dashed border-primary/60 bg-primary/5 text-sm text-primary">
           {selectedAlbum ? t('dropPhotosHint') : t('dropFoldersHint')}
@@ -649,6 +692,17 @@ export default function PhotoAlbumsBlock({ projectId, sortMode = 'date', onCount
         onSave={handleCreateAlbum}
         saving={savingAlbum}
         saveLabel={tc('create')}
+      />
+      <ConfirmDialog
+        open={!!confirmState}
+        onOpenChange={(open) => { if (!open) setConfirmState(null) }}
+        title={confirmState?.title ?? ''}
+        description={confirmState?.description}
+        confirmLabel={tc('delete')}
+        destructive
+        onConfirm={async () => {
+          if (confirmState) await confirmState.onConfirm()
+        }}
       />
     </div>
   )

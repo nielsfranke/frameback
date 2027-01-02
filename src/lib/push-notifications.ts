@@ -135,10 +135,13 @@ interface PushSubscriptionData {
  */
 async function sendToSubscription(
   subscription: PushSubscriptionData,
-  payload: PushNotificationPayload
+  payload: PushNotificationPayload,
+  skipConfigure = false
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    await configureWebPush()
+    if (!skipConfigure) {
+      await configureWebPush()
+    }
 
     const pushSubscription = {
       endpoint: subscription.endpoint,
@@ -218,6 +221,9 @@ export async function sendPushNotifications(
       return { sent: 0, failed: 0 }
     }
 
+    // Configure VAPID keys once per batch instead of querying + decrypting per subscription
+    await configureWebPush()
+
     let sent = 0
     let failed = 0
 
@@ -225,7 +231,8 @@ export async function sendPushNotifications(
       subscriptions.map(async (sub) => {
         const result = await sendToSubscription(
           { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth },
-          normalizedPayload
+          normalizedPayload,
+          true
         )
 
         if (result.success) {

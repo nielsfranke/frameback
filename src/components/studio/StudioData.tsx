@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '@/lib/api-client'
 import type { StudioFolder, StudioProject } from './views'
 
@@ -66,13 +66,18 @@ export function StudioDataProvider({ enabled, children }: { enabled: boolean; ch
   useEffect(() => {
     if (!enabled) return
     void reload()
-    // fresh counts when coming back to the tab (new feedback arrives in the background)
-    const onFocus = () => { if (document.visibilityState === 'visible') void reload() }
+    // Refresh counts when returning to the tab, throttled to at most once every 30s
+    const onFocus = () => { if (document.visibilityState === 'visible') void reload({ ifStaleMs: 30_000 }) }
     document.addEventListener('visibilitychange', onFocus)
     return () => document.removeEventListener('visibilitychange', onFocus)
   }, [enabled, reload])
 
-  return <Ctx.Provider value={{ enabled, projects, folders, loading, hasLoaded, error, reload }}>{children}</Ctx.Provider>
+  const value = useMemo(
+    () => ({ enabled, projects, folders, loading, hasLoaded, error, reload }),
+    [enabled, projects, folders, loading, hasLoaded, error, reload]
+  )
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 
 export const useStudioData = () => useContext(Ctx)

@@ -224,6 +224,8 @@ export interface TranscodeOptions {
   watermarkOpacity?: number // 10-100
   watermarkFontSize?: WatermarkFontSize
   applyLut?: boolean // Apply preview LUT for color-calibrated previews (default: true)
+  /** Pre-probed duration in seconds; skips a redundant ffprobe invocation when provided. */
+  duration?: number
   onProgress?: (progress: number) => void
 }
 
@@ -261,12 +263,13 @@ export async function transcodeVideo(options: TranscodeOptions): Promise<void> {
     })
   }
 
-  // Get video metadata for duration (needed for progress calculation)
-  const metadata = await getVideoMetadata(inputPath)
-  const duration = metadata.duration
+  // Reuse caller-supplied duration when available to avoid running ffprobe twice per video
+  const duration = typeof options.duration === 'number' && options.duration > 0
+    ? options.duration
+    : (await getVideoMetadata(inputPath)).duration
 
   if (DEBUG) {
-    logMessage('[FFMPEG DEBUG] Input video metadata:', metadata)
+    logMessage('[FFMPEG DEBUG] Input video duration:', duration)
   }
 
   // Build video filters

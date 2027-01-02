@@ -209,7 +209,7 @@ export function ShareTutorial({
             description: t('versionsDescription'),
           },
         })
-        localStorage.setItem(stepKey('version-selector'), 'done')
+        try { localStorage.setItem(stepKey('version-selector'), 'done') } catch {}
       }
 
       if (watermarkEnabled) {
@@ -258,7 +258,7 @@ export function ShareTutorial({
               description: t('approveDescription'),
             },
           })
-          localStorage.setItem(stepKey('approve-btn'), 'done')
+          try { localStorage.setItem(stepKey('approve-btn'), 'done') } catch {}
         }
       }
 
@@ -273,7 +273,7 @@ export function ShareTutorial({
               description: t('downloadDescription'),
             },
           })
-          localStorage.setItem(stepKey('download-btn'), 'done')
+          try { localStorage.setItem(stepKey('download-btn'), 'done') } catch {}
         }
       }
     }
@@ -347,7 +347,11 @@ export function ShareTutorial({
 
       for (const step of DEFERRED_STEPS) {
         // Skip steps the user has already seen
-        if (localStorage.getItem(stepKey(step)) === 'done') continue
+        try {
+          if (localStorage.getItem(stepKey(step)) === 'done') continue
+        } catch {
+          continue
+        }
 
         // Skip steps that don't apply to this project config
         if (step === 'approve-btn' && !clientCanApprove) continue
@@ -360,7 +364,7 @@ export function ShareTutorial({
 
           deferredRunningRef.current = true
           runDriver([built], () => {
-            localStorage.setItem(stepKey(step), 'done')
+            try { localStorage.setItem(stepKey(step), 'done') } catch {}
             deferredRunningRef.current = false
           })
           break // one at a time
@@ -371,14 +375,18 @@ export function ShareTutorial({
     // Initial check after a delay (element may already be present)
     const timer = setTimeout(checkDeferred, 1500)
 
-    // Watch for DOM changes (element appearing after state change)
+    // Watch for DOM changes (debounced so rapid mutations don't trigger repeated DOM queries)
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
     const observer = new MutationObserver(() => {
-      checkDeferred()
+      if (deferredRunningRef.current) return
+      if (debounceTimer) clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(checkDeferred, 500)
     })
     observer.observe(document.body, { childList: true, subtree: true })
 
     return () => {
       clearTimeout(timer)
+      if (debounceTimer) clearTimeout(debounceTimer)
       observer.disconnect()
     }
   }, [showTutorial, hasCompleted, inPlayerView, isGuest, clientCanApprove, allowAssetDownload, stepKey, buildStepForElement, runDriver])

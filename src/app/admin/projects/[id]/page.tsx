@@ -12,8 +12,9 @@ import PhotoAlbumsBlock from '@/components/PhotoAlbumsBlock'
 import { ArrowLeft, Settings, ArrowUpDown, Video, FolderUp, Images, ChevronDown, ChevronUp } from 'lucide-react'
 import { apiFetch } from '@/lib/api-client'
 import { useTranslations } from 'next-intl'
+import nextDynamic from 'next/dynamic'
 import { useFeatures } from '@/components/FeaturesProvider'
-import StudioProjectPage from '@/components/studio/project/StudioProjectPage'
+const StudioProjectPage = nextDynamic(() => import('@/components/studio/project/StudioProjectPage'))
 import { logError } from '@/lib/logging'
 
 // Force dynamic rendering (no static pre-rendering)

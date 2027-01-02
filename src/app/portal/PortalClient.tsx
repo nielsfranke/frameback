@@ -124,7 +124,7 @@ export default function PortalClient() {
         {view !== 'dashboard' && <BrandLogo height={56} className="mx-auto" />}
 
         {expiredNotice && view === 'login' && (
-          <div role="status" className="w-full max-w-md rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+          <div role="status" className="w-full max-w-md rounded-lg border border-warning/40 bg-warning-visible px-4 py-3 text-sm text-warning">
             {t('sessionExpired')}
           </div>
         )}

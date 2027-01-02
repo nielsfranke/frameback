@@ -11,6 +11,7 @@ import { Send, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import { apiDelete, apiPost } from '@/lib/api-client'
 
 type ReviewState = 'DRAFT' | 'IN_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED'
@@ -37,6 +38,8 @@ export default function ReviewRequestControl({ videoId, versionLabel, reviewStat
   const [notify, setNotify] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [withdrawOpen, setWithdrawOpen] = useState(false)
+  const [withdrawError, setWithdrawError] = useState<string | null>(null)
 
   const send = async () => {
     setBusy(true)
@@ -52,14 +55,21 @@ export default function ReviewRequestControl({ videoId, versionLabel, reviewStat
     }
   }
 
-  const withdraw = async () => {
-    if (!confirm(t('withdrawConfirm', { version: versionLabel }))) return
+  const withdraw = () => {
+    setWithdrawError(null)
+    setWithdrawOpen(true)
+  }
+
+  const confirmWithdraw = async () => {
     setBusy(true)
+    setWithdrawError(null)
     try {
       await apiDelete(`/api/videos/${videoId}/review-request`)
       onChanged?.()
+      return true
     } catch (e) {
-      alert(e instanceof Error ? e.message : t('failed'))
+      setWithdrawError(e instanceof Error ? e.message : t('failed'))
+      return true
     } finally {
       setBusy(false)
     }
@@ -85,6 +95,9 @@ export default function ReviewRequestControl({ videoId, versionLabel, reviewStat
           </Button>
         </>
       )}
+      {withdrawError && (
+        <span role="alert" className="text-xs text-destructive">{withdrawError}</span>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
@@ -104,7 +117,7 @@ export default function ReviewRequestControl({ videoId, versionLabel, reviewStat
             <input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
             <span>{t('notifyClients')}<span className="block text-xs text-muted-foreground">{t('notifyClientsHint')}</span></span>
           </label>
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setOpen(false)} disabled={busy}>{t('cancel')}</Button>
             <Button onClick={send} disabled={busy}>
@@ -114,6 +127,15 @@ export default function ReviewRequestControl({ videoId, versionLabel, reviewStat
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={withdrawOpen}
+        onOpenChange={setWithdrawOpen}
+        title={t('withdraw')}
+        description={t('withdrawConfirm', { version: versionLabel })}
+        confirmLabel={t('withdraw')}
+        onConfirm={confirmWithdraw}
+      />
     </div>
   )
 }

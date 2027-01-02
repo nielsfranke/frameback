@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Eye, EyeOff } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import { cn } from '@/lib/utils'
 import { Button } from './button'
 
@@ -13,21 +14,24 @@ export interface PasswordInputProps
 }
 
 const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
-  ({ className, showToggle = true, showLabel = 'Show password', hideLabel = 'Hide password', ...props }, ref) => {
+  ({ className, showToggle = true, showLabel, hideLabel, ...props }, ref) => {
+    const t = useTranslations('users')
     const [showPassword, setShowPassword] = React.useState(false)
 
     const handleToggle = () => {
       setShowPassword(!showPassword)
     }
 
-    const toggleLabel = showPassword ? hideLabel : showLabel
+    const resolvedShowLabel = showLabel ?? t('showPassword')
+    const resolvedHideLabel = hideLabel ?? t('hidePassword')
+    const toggleLabel = showPassword ? resolvedHideLabel : resolvedShowLabel
 
     return (
       <div className="relative w-full">
         <input
           type={showPassword ? 'text' : 'password'}
           className={cn(
-            'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+            'flex h-10 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
             showToggle && 'pr-10',
             className
           )}

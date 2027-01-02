@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { Mail, ChevronRight, RotateCcw, Save, Eye, Code, Copy, Check, AlertCircle, X, Braces, Building2, Image, Type, EyeOff } from 'lucide-react'
 import { apiFetch } from '@/lib/api-client'
 import { Label } from '@/components/ui/label'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import { useTranslations } from 'next-intl'
 import { logError } from '@/lib/logging'
 
@@ -54,6 +55,8 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
 
   // Placeholders modal state
   const [showPlaceholders, setShowPlaceholders] = useState(false)
+  const [showResetConfirm, setShowResetConfirm] = useState(false)
+  const [editorError, setEditorError] = useState('')
 
   // Copy state
   const [copiedPlaceholder, setCopiedPlaceholder] = useState<string | null>(null)
@@ -81,6 +84,22 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
     }
   }, [templates.length, loadTemplates])
 
+  // Close topmost custom modal on Escape
+  useEffect(() => {
+    if (!editMode && !showPreview && !showPlaceholders) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (showPlaceholders) setShowPlaceholders(false)
+      else if (showPreview) setShowPreview(false)
+      else if (editMode) {
+        setEditMode(false)
+        setSelectedTemplate(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [editMode, showPreview, showPlaceholders])
+
   // Select a template for editing
   const handleSelectTemplate = useCallback((template: EmailTemplate) => {
     setSelectedTemplate(template)
@@ -89,6 +108,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
     setEditMode(true)
     setShowPreview(false)
     setSaveSuccess(false)
+    setEditorError('')
   }, [])
 
   // Generate preview
@@ -96,6 +116,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
     if (!selectedTemplate) return
 
     setPreviewLoading(true)
+    setEditorError('')
     try {
       const res = await apiFetch('/api/settings/email-templates/preview', {
         method: 'POST',
@@ -114,10 +135,11 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
       setShowPreview(true)
     } catch (err) {
       logError('Preview error:', err)
+      setEditorError(tc('error'))
     } finally {
       setPreviewLoading(false)
     }
-  }, [selectedTemplate, editSubject, editBody])
+  }, [selectedTemplate, editSubject, editBody, tc])
 
   // Save template
   const handleSave = useCallback(async () => {
@@ -125,6 +147,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
 
     setSaving(true)
     setSaveSuccess(false)
+    setEditorError('')
     try {
       const res = await apiFetch(`/api/settings/email-templates/${selectedTemplate.type}`, {
         method: 'PUT',
@@ -154,16 +177,21 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
       setTimeout(() => setSaveSuccess(false), 3000)
     } catch (err) {
       logError('Save error:', err)
+      setEditorError(tc('error'))
     } finally {
       setSaving(false)
     }
-  }, [selectedTemplate, editSubject, editBody])
+  }, [selectedTemplate, editSubject, editBody, tc])
 
   // Reset template to default
-  const handleReset = useCallback(async () => {
+  const handleReset = useCallback(() => {
     if (!selectedTemplate) return
-    if (!confirm(t('resetConfirm'))) return
+    setShowResetConfirm(true)
+  }, [selectedTemplate])
 
+  const confirmReset = useCallback(async () => {
+    if (!selectedTemplate) return
+    setEditorError('')
     try {
       const res = await apiFetch(`/api/settings/email-templates/${selectedTemplate.type}`, {
         method: 'DELETE',
@@ -188,8 +216,9 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
       )
     } catch (err) {
       logError('Reset error:', err)
+      setEditorError(tc('error'))
     }
-  }, [selectedTemplate, t])
+  }, [selectedTemplate, tc])
 
   // Copy placeholder to clipboard
   const handleCopyPlaceholder = useCallback((placeholder: string) => {
@@ -310,7 +339,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
 
       {/* Placeholders Modal - z-[60] to appear above Editor modal */}
       {showPlaceholders && selectedTemplate && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 sm:p-6">
+        <div role="dialog" aria-modal="true" aria-label={t('placeholders')} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 sm:p-6">
           <div className="relative w-full max-w-2xl max-h-[80vh] sm:max-h-[90vh] bg-background rounded-lg shadow-xl overflow-hidden flex flex-col">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 border-b border-border bg-muted/50">
@@ -323,6 +352,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
               <button
                 type="button"
                 onClick={() => setShowPlaceholders(false)}
+                aria-label={tc('close')}
                 className="p-1.5 rounded-md hover:bg-muted transition-colors ml-2 flex-shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -434,7 +464,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
 
       {/* Editor Modal */}
       {editMode && selectedTemplate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 sm:p-6">
+        <div role="dialog" aria-modal="true" aria-label={selectedTemplate.name} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 sm:p-6">
           <div className="relative w-full max-w-4xl max-h-[95vh] sm:max-h-[90vh] bg-background rounded-lg shadow-xl overflow-hidden flex flex-col">
             {/* Modal Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 border-b border-border bg-muted/50 gap-2 sm:gap-0">
@@ -447,6 +477,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
                 <button
                   type="button"
                   onClick={handleBack}
+                  aria-label={tc('close')}
                   className="p-1.5 rounded-md hover:bg-muted transition-colors sm:hidden flex-shrink-0 -mr-1"
                 >
                   <X className="w-5 h-5" />
@@ -506,6 +537,7 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
                 <button
                   type="button"
                   onClick={handleBack}
+                  aria-label={tc('close')}
                   className="p-1.5 rounded-md hover:bg-muted transition-colors ml-1 sm:ml-2 hidden sm:block"
                 >
                   <X className="w-5 h-5" />
@@ -515,6 +547,12 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
             
             {/* Modal Body */}
             <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 sm:space-y-4">
+              {editorError && (
+                <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive-visible px-3 py-2 text-xs text-destructive">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{editorError}</span>
+                </div>
+              )}
               {/* Subject line */}
               <div className="space-y-1.5 sm:space-y-2">
                 <label className="text-sm font-medium">{t('subjectLine')}</label>
@@ -548,6 +586,16 @@ export function EmailTemplatesEditor({ emailHeaderStyle, setEmailHeaderStyle }: 
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={showResetConfirm}
+        onOpenChange={setShowResetConfirm}
+        title={tc('reset')}
+        description={t('resetConfirm')}
+        confirmLabel={tc('reset')}
+        destructive
+        onConfirm={confirmReset}
+      />
     </div>
   )
 }

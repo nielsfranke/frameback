@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslations, useLocale } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import { cn } from '@/lib/utils'
 import { Calendar, ChevronLeft, ChevronRight, Copy, RefreshCw, BarChart3, Check, Link2 } from 'lucide-react'
 import { apiFetch } from '@/lib/api-client'
@@ -35,6 +36,11 @@ export default function CalendarPage() {
   const [feedUrl, setFeedUrl] = useState('')
   const [copied, setCopied] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
+  const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false)
+  const weekStartsOnMonday = locale.startsWith('de')
+  const weekdayLabels = weekStartsOnMonday
+    ? [t('mon'), t('tue'), t('wed'), t('thu'), t('fri'), t('sat'), t('sun')]
+    : [t('sun'), t('mon'), t('tue'), t('wed'), t('thu'), t('fri'), t('sat')]
 
   const fetchProjects = useCallback(async () => {
     try {
@@ -120,8 +126,13 @@ export default function CalendarPage() {
     const d = new Date(currentDate)
     if (calendarScale === 'day') d.setDate(d.getDate() - 1)
     else if (calendarScale === 'week') d.setDate(d.getDate() - 7)
-    else if (calendarScale === 'month') d.setMonth(d.getMonth() - 1)
-    else d.setFullYear(d.getFullYear() - 1)
+    else if (calendarScale === 'month') {
+      d.setDate(1)
+      d.setMonth(d.getMonth() - 1)
+    } else {
+      d.setDate(1)
+      d.setFullYear(d.getFullYear() - 1)
+    }
     setCurrentDate(d)
   }
 
@@ -129,8 +140,13 @@ export default function CalendarPage() {
     const d = new Date(currentDate)
     if (calendarScale === 'day') d.setDate(d.getDate() + 1)
     else if (calendarScale === 'week') d.setDate(d.getDate() + 7)
-    else if (calendarScale === 'month') d.setMonth(d.getMonth() + 1)
-    else d.setFullYear(d.getFullYear() + 1)
+    else if (calendarScale === 'month') {
+      d.setDate(1)
+      d.setMonth(d.getMonth() + 1)
+    } else {
+      d.setDate(1)
+      d.setFullYear(d.getFullYear() + 1)
+    }
     setCurrentDate(d)
   }
 
@@ -158,8 +174,15 @@ export default function CalendarPage() {
 
   function getWeekStart(date: Date): Date {
     const d = new Date(date)
-    d.setDate(d.getDate() - d.getDay())
+    const day = d.getDay()
+    const diff = weekStartsOnMonday ? (day === 0 ? 6 : day - 1) : day
+    d.setDate(d.getDate() - diff)
     return d
+  }
+
+  function getWeekdayOffset(date: Date): number {
+    const day = date.getDay()
+    return weekStartsOnMonday ? (day === 0 ? 6 : day - 1) : day
   }
 
   // Project pill component (reused across views)
@@ -241,25 +264,27 @@ export default function CalendarPage() {
           </Button>
         </div>
 
-        <div className="grid grid-cols-7">
-          {days.map((day, i) => {
-            const dayProjects = getProjectsForDate(day)
-            const today = isToday(day)
-            return (
-              <div
-                key={i}
-                className={`min-h-[120px] border-r border-b border-border p-1.5 ${today ? 'bg-primary/5' : ''}`}
-              >
-                <div className={`text-xs mb-1 ${today ? 'font-bold text-primary' : 'text-muted-foreground'}`}>
-                  <span className="block">{[t('sun'), t('mon'), t('tue'), t('wed'), t('thu'), t('fri'), t('sat')][day.getDay()]}</span>
-                  <span className="text-sm font-semibold">{day.getDate()}</span>
+        <div className="overflow-x-auto">
+          <div className="grid grid-cols-7 min-w-[640px]">
+            {days.map((day, i) => {
+              const dayProjects = getProjectsForDate(day)
+              const today = isToday(day)
+              return (
+                <div
+                  key={i}
+                  className={`min-h-[120px] border-r border-b border-border p-1.5 ${today ? 'bg-primary/5' : ''}`}
+                >
+                  <div className={`text-xs mb-1 ${today ? 'font-bold text-primary' : 'text-muted-foreground'}`}>
+                    <span className="block">{weekdayLabels[i]}</span>
+                    <span className="text-sm font-semibold">{day.getDate()}</span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {dayProjects.map(project => renderProjectPill(project))}
+                  </div>
                 </div>
-                <div className="space-y-0.5">
-                  {dayProjects.map(project => renderProjectPill(project))}
-                </div>
-              </div>
-            )
-          })}
+              )
+            })}
+          </div>
         </div>
       </div>
     )
@@ -271,52 +296,54 @@ export default function CalendarPage() {
     const month = currentDate.getMonth()
     const firstDay = new Date(year, month, 1)
     const lastDay = new Date(year, month + 1, 0)
-    const startOffset = firstDay.getDay()
+    const startOffset = getWeekdayOffset(firstDay)
     const daysInMonth = lastDay.getDate()
 
     return (
       <div className="bg-card border border-border rounded-lg overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <Button variant="ghost" size="sm" onClick={navigatePrev}>
+          <Button variant="ghost" size="sm" onClick={navigatePrev} aria-label={tc('previous')}>
             <ChevronLeft className="w-4 h-4" />
           </Button>
           <h2 className="text-lg font-semibold">{getHeaderLabel()}</h2>
-          <Button variant="ghost" size="sm" onClick={navigateNext}>
+          <Button variant="ghost" size="sm" onClick={navigateNext} aria-label={tc('next')}>
             <ChevronRight className="w-4 h-4" />
           </Button>
         </div>
 
-        <div className="grid grid-cols-7">
-          {[t('sun'), t('mon'), t('tue'), t('wed'), t('thu'), t('fri'), t('sat')].map((day, i) => (
-            <div key={i} className="px-2 py-2 text-xs font-medium text-muted-foreground text-center border-b border-border">
-              {day}
-            </div>
-          ))}
-
-          {Array.from({ length: startOffset }).map((_, i) => (
-            <div key={`empty-${i}`} className="min-h-[80px] border-b border-r border-border bg-muted/20" />
-          ))}
-
-          {Array.from({ length: daysInMonth }).map((_, i) => {
-            const day = i + 1
-            const date = new Date(year, month, day)
-            const dayProjects = getProjectsForDate(date)
-            const today = isToday(date)
-
-            return (
-              <div
-                key={day}
-                className={`min-h-[80px] border-b border-r border-border p-1 ${today ? 'bg-primary/5' : ''}`}
-              >
-                <div className={`text-xs mb-1 ${today ? 'font-bold text-primary' : 'text-muted-foreground'}`}>
-                  {day}
-                </div>
-                <div className="space-y-0.5">
-                  {dayProjects.map(project => renderProjectPill(project))}
-                </div>
+        <div className="overflow-x-auto">
+          <div className="grid grid-cols-7 min-w-[640px]">
+            {weekdayLabels.map((day, i) => (
+              <div key={i} className="px-2 py-2 text-xs font-medium text-muted-foreground text-center border-b border-border">
+                {day}
               </div>
-            )
-          })}
+            ))}
+
+            {Array.from({ length: startOffset }).map((_, i) => (
+              <div key={`empty-${i}`} className="min-h-[80px] border-b border-r border-border bg-muted/20" />
+            ))}
+
+            {Array.from({ length: daysInMonth }).map((_, i) => {
+              const day = i + 1
+              const date = new Date(year, month, day)
+              const dayProjects = getProjectsForDate(date)
+              const today = isToday(date)
+
+              return (
+                <div
+                  key={day}
+                  className={`min-h-[80px] border-b border-r border-border p-1 ${today ? 'bg-primary/5' : ''}`}
+                >
+                  <div className={`text-xs mb-1 ${today ? 'font-bold text-primary' : 'text-muted-foreground'}`}>
+                    {day}
+                  </div>
+                  <div className="space-y-0.5">
+                    {dayProjects.map(project => renderProjectPill(project))}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         </div>
       </div>
     )
@@ -342,7 +369,7 @@ export default function CalendarPage() {
           {Array.from({ length: 12 }).map((_, monthIdx) => {
             const monthDate = new Date(year, monthIdx, 1)
             const monthLastDay = new Date(year, monthIdx + 1, 0)
-            const monthStartOffset = monthDate.getDay()
+            const monthStartOffset = getWeekdayOffset(monthDate)
             const monthDays = monthLastDay.getDate()
             const isCurrentMonth = isSameMonth(monthDate, new Date())
 
@@ -356,7 +383,7 @@ export default function CalendarPage() {
                 </button>
                 <div className="grid grid-cols-7 gap-px">
                   {/* Day headers */}
-                  {[t('sun'), t('mon'), t('tue'), t('wed'), t('thu'), t('fri'), t('sat')].map((d, i) => (
+                  {weekdayLabels.map((d, i) => (
                     <div key={i} className="text-[8px] text-muted-foreground text-center">{d.charAt(0)}</div>
                   ))}
                   {/* Empty cells */}
@@ -416,12 +443,8 @@ export default function CalendarPage() {
     }
 
     const months = ganttRangeMonths[ganttRange] || 3
-    const start = new Date(ganttCenter)
-    start.setMonth(start.getMonth() - Math.floor(months / 2))
-    start.setDate(1)
-    const end = new Date(ganttCenter)
-    end.setMonth(end.getMonth() + Math.ceil(months / 2))
-    end.setDate(0) // last day of previous month
+    const start = new Date(ganttCenter.getFullYear(), ganttCenter.getMonth() - Math.floor(months / 2), 1)
+    const end = new Date(ganttCenter.getFullYear(), ganttCenter.getMonth() + Math.ceil(months / 2) + 1, 0)
     return { start, end }
   }
 
@@ -487,8 +510,7 @@ export default function CalendarPage() {
 
   function navigateGantt(direction: 'prev' | 'next') {
     const step = ganttRangeMonths[ganttRange] || 3
-    const d = new Date(ganttCenter)
-    d.setMonth(d.getMonth() + (direction === 'next' ? step : -step))
+    const d = new Date(ganttCenter.getFullYear(), ganttCenter.getMonth() + (direction === 'next' ? step : -step), 1)
     setGanttCenter(d)
   }
 
@@ -672,7 +694,7 @@ export default function CalendarPage() {
                         href={`/admin/projects/${project.id}`}
                         className={`absolute h-6 rounded ${getStatusColor(project.status)} hover:opacity-80 transition-opacity flex items-center px-2 overflow-hidden`}
                         style={ganttBarStyle(project)}
-                        title={`${project.title} — Due: ${new Date(project.dueDate).toLocaleDateString()}`}
+                        title={`${project.title} (${new Date(project.dueDate).toLocaleDateString(locale)})`}
                       >
                         <span className="text-[10px] text-white truncate">{project.title}</span>
                       </Link>
@@ -698,15 +720,24 @@ export default function CalendarPage() {
             <code className="flex-1 text-xs bg-muted px-3 py-2 rounded truncate">
               {feedUrl || tc('loading')}
             </code>
-            <Button variant="outline" size="sm" onClick={copyFeedUrl} disabled={!feedUrl}>
+            <Button variant="outline" size="sm" onClick={copyFeedUrl} disabled={!feedUrl} aria-label={tc('copy')} title={tc('copy')}>
               {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
             </Button>
-            <Button variant="outline" size="sm" onClick={regenerateFeedUrl} disabled={regenerating}>
+            <Button variant="outline" size="sm" onClick={() => setShowRegenerateConfirm(true)} disabled={regenerating} aria-label={tc('refresh')} title={tc('refresh')}>
               <RefreshCw className={`w-4 h-4 ${regenerating ? 'animate-spin' : ''}`} />
             </Button>
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={showRegenerateConfirm}
+        onOpenChange={setShowRegenerateConfirm}
+        title={t('calendarSubscription')}
+        description={t('subscriptionHint')}
+        destructive
+        onConfirm={regenerateFeedUrl}
+      />
     </div>
   )
 }

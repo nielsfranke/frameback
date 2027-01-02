@@ -1,14 +1,14 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { PasswordInput } from '@/components/ui/password-input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { ArrowLeft, Lock, CheckCircle2, AlertTriangle, Eye, EyeOff } from 'lucide-react'
+import { ArrowLeft, Lock, CheckCircle2, AlertTriangle } from 'lucide-react'
 import BrandLogo from '@/components/BrandLogo'
 
 type Status = 'idle' | 'loading' | 'success' | 'error'
@@ -20,10 +20,15 @@ export default function ResetPasswordPage() {
   const [token, setToken] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [status, setStatus] = useState<Status>('idle')
   const [message, setMessage] = useState('')
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current)
+    }
+  }, [])
 
   // Extract token from URL hash on mount
   useEffect(() => {
@@ -71,7 +76,7 @@ export default function ResetPasswordPage() {
         setConfirmPassword('')
         
         // Redirect to login after 2 seconds
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           router.push('/login')
         }, 2000)
       } else {
@@ -108,7 +113,7 @@ export default function ResetPasswordPage() {
             <CardContent>
               {!token && status === 'error' ? (
                 <div className="space-y-4">
-                  <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                  <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                     <p className="text-sm text-destructive font-medium flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                       {message}
@@ -123,7 +128,7 @@ export default function ResetPasswordPage() {
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {status === 'success' && (
-                    <div className="p-3 bg-success-visible border-2 border-success-visible rounded-lg">
+                    <div role="status" className="p-3 bg-success-visible border-2 border-success-visible rounded-lg">
                       <p className="text-sm text-success font-medium flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
                         {message}
@@ -135,7 +140,7 @@ export default function ResetPasswordPage() {
                   )}
 
                   {status === 'error' && (
-                    <div className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+                    <div role="alert" className="p-3 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
                       <p className="text-sm text-destructive font-medium flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                         {message}
@@ -145,28 +150,16 @@ export default function ResetPasswordPage() {
 
                   <div className="space-y-2">
                     <Label htmlFor="password">{t('newPassword')}</Label>
-                    <div className="relative">
-                      <Input
-                        id="password"
-                        type={showPassword ? 'text' : 'password'}
-                        placeholder={t('newPasswordPlaceholder')}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        required
-                        autoComplete="new-password"
-                        autoFocus
-                        disabled={status === 'loading' || status === 'success'}
-                        className="pr-10"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                        tabIndex={-1}
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      id="password"
+                      placeholder={t('newPasswordPlaceholder')}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      autoComplete="new-password"
+                      autoFocus
+                      disabled={status === 'loading' || status === 'success'}
+                    />
                     <p className="text-xs text-muted-foreground">
                       {t('passwordHint')}
                     </p>
@@ -174,27 +167,15 @@ export default function ResetPasswordPage() {
 
                   <div className="space-y-2">
                     <Label htmlFor="confirmPassword">{t('confirmPassword')}</Label>
-                    <div className="relative">
-                      <Input
-                        id="confirmPassword"
-                        type={showConfirmPassword ? 'text' : 'password'}
-                        placeholder={t('confirmPasswordPlaceholder')}
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        required
-                        autoComplete="new-password"
-                        disabled={status === 'loading' || status === 'success'}
-                        className="pr-10"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                        tabIndex={-1}
-                      >
-                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      id="confirmPassword"
+                      placeholder={t('confirmPasswordPlaceholder')}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      required
+                      autoComplete="new-password"
+                      disabled={status === 'loading' || status === 'success'}
+                    />
                   </div>
 
                   <Button

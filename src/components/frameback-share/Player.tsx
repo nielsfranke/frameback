@@ -219,11 +219,11 @@ const Player = forwardRef<PlayerHandle, Props>(function Player(
           type="button"
           onClick={toggle}
           aria-label={playing ? t('pause') : t('play')}
-          className="flex h-10 w-10 flex-none items-center justify-center rounded-lg border bg-card hover:bg-muted"
+          className="flex h-10 w-10 flex-none items-center justify-center rounded-lg border bg-card hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [:fullscreen_&]:border-white/20 [:fullscreen_&]:bg-white/15 [:fullscreen_&]:text-white [:fullscreen_&]:hover:bg-white/25"
         >
           {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
         </button>
-        <span className="min-w-[74px] text-xs tabular-nums text-muted-foreground sm:min-w-[88px] sm:text-sm">
+        <span className="min-w-[74px] text-xs tabular-nums text-muted-foreground sm:min-w-[88px] sm:text-sm [:fullscreen_&]:text-white/80">
           {formatSeconds(time)} / {formatSeconds(duration)}
         </span>
 
@@ -285,10 +285,10 @@ const Player = forwardRef<PlayerHandle, Props>(function Player(
           </div>
         </div>
 
-        <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? t('unmute') : t('mute')} className="flex h-10 w-10 flex-none items-center justify-center rounded-lg hover:bg-muted">
+        <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? t('unmute') : t('mute')} className="flex h-10 w-10 flex-none items-center justify-center rounded-lg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [:fullscreen_&]:bg-white/15 [:fullscreen_&]:text-white [:fullscreen_&]:hover:bg-white/25">
           {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
         </button>
-        <button type="button" onClick={fullscreen} aria-label={t('fullscreen')} className="flex h-10 w-10 flex-none items-center justify-center rounded-lg hover:bg-muted">
+        <button type="button" onClick={fullscreen} aria-label={t('fullscreen')} className="flex h-10 w-10 flex-none items-center justify-center rounded-lg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [:fullscreen_&]:bg-white/15 [:fullscreen_&]:text-white [:fullscreen_&]:hover:bg-white/25">
           <Maximize className="h-4 w-4" />
         </button>
       </div>

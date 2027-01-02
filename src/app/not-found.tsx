@@ -1,15 +1,24 @@
 'use client'
 
-import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Home } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import BrandLogo from '@/components/BrandLogo'
 import { useTranslations } from 'next-intl'
 
 export default function NotFound() {
+  const router = useRouter()
   const t = useTranslations('notFound')
   const tc = useTranslations('common')
+
+  const handleBack = () => {
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      router.back()
+    } else {
+      router.push('/portal')
+    }
+  }
 
   return (
     <div className="flex-1 min-h-0 bg-background flex items-center justify-center p-4">
@@ -25,11 +34,9 @@ export default function NotFound() {
             <p className="text-sm text-muted-foreground">
               {t('description')}
             </p>
-            <Button asChild className="w-full">
-              <Link href="/">
-                <Home className="w-4 h-4 mr-2" />
-                {t('goHome')}
-              </Link>
+            <Button type="button" variant="outline" onClick={handleBack} className="w-full">
+              <ArrowLeft className="w-4 h-4 mr-2" />
+              {tc('back')}
             </Button>
           </CardContent>
         </Card>

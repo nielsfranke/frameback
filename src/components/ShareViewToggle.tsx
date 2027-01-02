@@ -36,7 +36,7 @@ export default function ShareViewToggle({
       <button
         type="button"
         onClick={() => change('grid')}
-        className={cn('h-full px-2.5 flex items-center transition-colors', viewMode === 'grid' ? 'bg-accent text-foreground' : 'bg-card text-muted-foreground hover:text-foreground')}
+        className={cn('h-full px-2.5 flex items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', viewMode === 'grid' ? 'bg-accent text-foreground' : 'bg-card text-muted-foreground hover:text-foreground')}
         title={t('gridView')}
         aria-label={t('gridView')}
       >
@@ -45,7 +45,7 @@ export default function ShareViewToggle({
       <button
         type="button"
         onClick={() => change('list')}
-        className={cn('h-full px-2.5 flex items-center transition-colors', viewMode === 'list' ? 'bg-accent text-foreground' : 'bg-card text-muted-foreground hover:text-foreground')}
+        className={cn('h-full px-2.5 flex items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', viewMode === 'list' ? 'bg-accent text-foreground' : 'bg-card text-muted-foreground hover:text-foreground')}
         title={t('listView')}
         aria-label={t('listView')}
       >

@@ -14,6 +14,7 @@ import { VideoProcessingSettingsSection } from '@/components/settings/VideoProce
 import { ProjectDefaultsSection } from '@/components/settings/ProjectDefaultsSection'
 import { SecuritySettingsSection } from '@/components/settings/SecuritySettingsSection'
 import { BlocklistSection } from '@/components/settings/BlocklistSection'
+import { ConfirmDialog } from '@/components/studio/ConfirmDialog'
 import { apiPatch, apiPost, apiFetch } from '@/lib/api-client'
 
 interface Settings {
@@ -324,7 +325,10 @@ export default function GlobalSettingsPage() {
 
       setPendingLogoFile(file)
       setPendingLogoRemoval(false)
-      setBrandingLogoPreview(URL.createObjectURL(file))
+      setBrandingLogoPreview((prev) => {
+        if (prev?.startsWith('blob:')) URL.revokeObjectURL(prev)
+        return URL.createObjectURL(file)
+      })
     } catch {
       setLogoError(t('invalidSvg'))
     } finally {
@@ -336,7 +340,10 @@ export default function GlobalSettingsPage() {
     setLogoError('')
     setPendingLogoFile(null)
     setPendingLogoRemoval(true)
-    setBrandingLogoPreview(null)
+    setBrandingLogoPreview((prev) => {
+      if (prev?.startsWith('blob:')) URL.revokeObjectURL(prev)
+      return null
+    })
   }, [])
 
   // Favicon: stage upload (svg/png/ico, max 100 KB).
@@ -377,7 +384,10 @@ export default function GlobalSettingsPage() {
 
       setPendingFaviconFile(file)
       setPendingFaviconRemoval(false)
-      setBrandingFaviconPreview(URL.createObjectURL(file))
+      setBrandingFaviconPreview((prev) => {
+        if (prev?.startsWith('blob:')) URL.revokeObjectURL(prev)
+        return URL.createObjectURL(file)
+      })
     } catch {
       setFaviconError(t('faviconInvalidFormat'))
     } finally {
@@ -389,8 +399,19 @@ export default function GlobalSettingsPage() {
     setFaviconError('')
     setPendingFaviconFile(null)
     setPendingFaviconRemoval(true)
-    setBrandingFaviconPreview(null)
+    setBrandingFaviconPreview((prev) => {
+      if (prev?.startsWith('blob:')) URL.revokeObjectURL(prev)
+      return null
+    })
   }, [])
+
+  // Revoke any active preview object URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (brandingLogoPreview?.startsWith('blob:')) URL.revokeObjectURL(brandingLogoPreview)
+      if (brandingFaviconPreview?.startsWith('blob:')) URL.revokeObjectURL(brandingFaviconPreview)
+    }
+  }, [brandingLogoPreview, brandingFaviconPreview])
 
   useEffect(() => {
     async function loadSettings() {
@@ -475,20 +496,32 @@ export default function GlobalSettingsPage() {
     }
   }
 
-  const handleRemoveIP = async (id: string) => {
-    if (!confirm(t('confirmRemoveIP'))) return
+  const [pendingBlocklistConfirm, setPendingBlocklistConfirm] = useState<{
+    description: string
+    onConfirm: () => Promise<void>
+  } | null>(null)
 
-    try {
-      await apiFetch('/api/security/blocklist/ips', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id })
-      })
-
-      loadBlocklists()
-    } catch {
-      setError(t('failedToRemoveIP'))
-    }
+  const handleRemoveIP = (id: string) => {
+    setPendingBlocklistConfirm({
+      description: t('confirmRemoveIP'),
+      onConfirm: async () => {
+        try {
+          const response = await apiFetch('/api/security/blocklist/ips', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id })
+          })
+          if (!response.ok) {
+            const data = await response.json().catch(() => ({}))
+            setError(data?.error || t('failedToRemoveIP'))
+            return
+          }
+          await loadBlocklists()
+        } catch {
+          setError(t('failedToRemoveIP'))
+        }
+      },
+    })
   }
 
   const handleAddDomain = async (e: React.FormEvent) => {
@@ -516,20 +549,27 @@ export default function GlobalSettingsPage() {
     }
   }
 
-  const handleRemoveDomain = async (id: string) => {
-    if (!confirm(t('confirmRemoveDomain'))) return
-
-    try {
-      await apiFetch('/api/security/blocklist/domains', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id })
-      })
-
-      loadBlocklists()
-    } catch {
-      setError(t('failedToRemoveDomain'))
-    }
+  const handleRemoveDomain = (id: string) => {
+    setPendingBlocklistConfirm({
+      description: t('confirmRemoveDomain'),
+      onConfirm: async () => {
+        try {
+          const response = await apiFetch('/api/security/blocklist/domains', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id })
+          })
+          if (!response.ok) {
+            const data = await response.json().catch(() => ({}))
+            setError(data?.error || t('failedToRemoveDomain'))
+            return
+          }
+          await loadBlocklists()
+        } catch {
+          setError(t('failedToRemoveDomain'))
+        }
+      },
+    })
   }
 
   async function handleSave() {
@@ -701,6 +741,14 @@ export default function GlobalSettingsPage() {
 
       setSuccess(true)
       setTimeout(() => setSuccess(false), 3000)
+
+      // Apply accent color & default theme immediately without requiring a hard reload
+      window.dispatchEvent(new CustomEvent('appearance-settings-updated', {
+        detail: {
+          accentColor: updates.accentColor,
+          defaultTheme: updates.defaultTheme,
+        },
+      }))
 
       // Reload settings data to reflect changes
       const refreshResponse = await apiFetch('/api/settings')
@@ -889,7 +937,14 @@ export default function GlobalSettingsPage() {
               </p>
             </div>
 
-            <Button onClick={handleSave} variant="default" disabled={saving} size="default">
+            <Button
+              onClick={handleSave}
+              variant="default"
+              disabled={saving}
+              size="default"
+              aria-label={saving ? tc('saving') : tc('saveChanges')}
+              title={saving ? tc('saving') : tc('saveChanges')}
+            >
               <Save className="w-4 h-4 sm:mr-2" />
               <span className="hidden sm:inline">{saving ? tc('saving') : tc('saveChanges')}</span>
             </Button>
@@ -897,13 +952,13 @@ export default function GlobalSettingsPage() {
         </div>
 
         {error && (
-          <div className="mb-4 sm:mb-6 p-3 sm:p-4 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+          <div role="alert" className="mb-4 sm:mb-6 p-3 sm:p-4 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
             <p className="text-xs sm:text-sm text-destructive font-medium">{error}</p>
           </div>
         )}
 
         {success && (
-          <div className="mb-4 sm:mb-6 p-3 sm:p-4 bg-success-visible border-2 border-success-visible rounded-lg">
+          <div role="status" className="mb-4 sm:mb-6 p-3 sm:p-4 bg-success-visible border-2 border-success-visible rounded-lg">
             <p className="text-xs sm:text-sm text-success font-medium">{t('savedSuccessfully')}</p>
           </div>
         )}
@@ -976,24 +1031,43 @@ export default function GlobalSettingsPage() {
 
         {/* Bottom notifications + save */}
         {error && (
-          <div className="mt-4 sm:mt-6 p-3 sm:p-4 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
+          <div role="alert" className="mt-4 sm:mt-6 p-3 sm:p-4 bg-destructive-visible border-2 border-destructive-visible rounded-lg">
             <p className="text-xs sm:text-sm text-destructive font-medium">{error}</p>
           </div>
         )}
 
         {success && (
-          <div className="mt-4 sm:mt-6 p-3 sm:p-4 bg-success-visible border-2 border-success-visible rounded-lg">
+          <div role="status" className="mt-4 sm:mt-6 p-3 sm:p-4 bg-success-visible border-2 border-success-visible rounded-lg">
             <p className="text-xs sm:text-sm text-success font-medium">{t('savedSuccessfully')}</p>
           </div>
         )}
 
         <div className="mt-6 sm:mt-8 pb-20 lg:pb-24 flex justify-end">
-          <Button onClick={handleSave} variant="default" disabled={saving} size="default">
+          <Button
+            onClick={handleSave}
+            variant="default"
+            disabled={saving}
+            size="default"
+            aria-label={saving ? tc('saving') : tc('saveChanges')}
+            title={saving ? tc('saving') : tc('saveChanges')}
+          >
             <Save className="w-4 h-4 sm:mr-2" />
             <span className="hidden sm:inline">{saving ? tc('saving') : tc('saveChanges')}</span>
           </Button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={!!pendingBlocklistConfirm}
+        onOpenChange={(open) => { if (!open) setPendingBlocklistConfirm(null) }}
+        title={t('blocklist.title')}
+        description={pendingBlocklistConfirm?.description}
+        confirmLabel={tc('delete')}
+        destructive
+        onConfirm={async () => {
+          if (pendingBlocklistConfirm) await pendingBlocklistConfirm.onConfirm()
+        }}
+      />
     </div>
   )
 }

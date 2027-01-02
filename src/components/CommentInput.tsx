@@ -318,6 +318,7 @@ export default function CommentInput({
             size="icon"
             className="h-8 w-8 text-muted-foreground hover:text-foreground"
             title={t('clearTimestamp')}
+            aria-label={t('clearTimestamp')}
           >
             <X className="w-4 h-4" />
           </Button>
@@ -339,6 +340,7 @@ export default function CommentInput({
                     onClick={onClearAnnotation}
                     className="ml-0.5 hover:opacity-70 transition-opacity"
                     title={t('removeDrawing')}
+                    aria-label={t('removeDrawing')}
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -362,6 +364,8 @@ export default function CommentInput({
                       type="button"
                       onClick={() => onRemoveAttachment(att.assetId)}
                       className="text-muted-foreground hover:text-foreground ml-0.5"
+                      aria-label={tCommon('remove')}
+                      title={tCommon('remove')}
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -390,6 +394,7 @@ export default function CommentInput({
                     size="icon"
                     className="h-8 w-8 flex-shrink-0"
                     title={t('drawOnVideo')}
+                    aria-label={t('drawOnVideo')}
                     disabled={loading}
                   >
                     <Pencil className="w-4 h-4" />
@@ -412,6 +417,8 @@ export default function CommentInput({
                 disabled={!canSubmit}
                 size="icon"
                 className="h-8 w-8"
+                aria-label={tCommon('send')}
+                title={tCommon('send')}
               >
                 <Send className="w-4 h-4" />
               </Button>

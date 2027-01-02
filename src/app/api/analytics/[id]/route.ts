@@ -55,20 +55,20 @@ export async function GET(
         analytics: {
           where: { eventType: 'DOWNLOAD_COMPLETE' },
           orderBy: { createdAt: 'desc' },
-          include: {
+          select: {
+            id: true,
+            videoId: true,
+            assetId: true,
+            assetIds: true,
+            albumId: true,
+            photoIds: true,
+            createdAt: true,
             video: {
               select: {
                 id: true,
                 name: true,
                 versionLabel: true,
                 originalFileName: true,
-                assets: {
-                  select: {
-                    id: true,
-                    fileName: true,
-                    category: true,
-                  },
-                },
               },
             },
           },
@@ -77,7 +77,10 @@ export async function GET(
           select: {
             id: true,
             name: true,
-            photos: { select: { id: true, fileName: true } },
+            photos: {
+              where: { uploadCompletedAt: { not: null } },
+              select: { id: true, fileName: true },
+            },
           },
         },
         projectUploads: {
@@ -163,19 +166,36 @@ export async function GET(
       createdAt: access.createdAt,
     }))
 
+    const safeParseStringArray = (raw: string | null | undefined): string[] => {
+      if (!raw) return []
+      try {
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []
+      } catch {
+        return []
+      }
+    }
+
+    // Load project video assets once instead of duplicating them inside every download row
+    const projectVideoIds = project.videos.map((v) => v.id)
+    const projectAssets = projectVideoIds.length > 0
+      ? await prisma.videoAsset.findMany({
+          where: { videoId: { in: projectVideoIds } },
+          select: { id: true, fileName: true },
+        })
+      : []
+    const assetNameById = new Map(projectAssets.map((a) => [a.id, a.fileName]))
+
     const downloadEvents = videoAnalyticsRows.map(download => {
       let assetFileName: string | undefined
       let assetFileNames: string[] | undefined
+      const parsedAssetIds = download.assetIds ? safeParseStringArray(download.assetIds) : undefined
 
       if (download.assetId) {
-        // Single asset download
-        const asset = download.video!.assets.find(a => a.id === download.assetId)
-        assetFileName = asset?.fileName
-      } else if (download.assetIds) {
-        // Multiple asset download (ZIP)
-        const assetIdArray = JSON.parse(download.assetIds) as string[]
-        assetFileNames = assetIdArray
-          .map(id => download.video!.assets.find(a => a.id === id)?.fileName)
+        assetFileName = assetNameById.get(download.assetId)
+      } else if (parsedAssetIds && parsedAssetIds.length > 0) {
+        assetFileNames = parsedAssetIds
+          .map(assetId => assetNameById.get(assetId))
           .filter((name): name is string => !!name)
       }
 
@@ -185,7 +205,7 @@ export async function GET(
         videoName: download.video!.name,
         versionLabel: download.video!.versionLabel,
         assetId: download.assetId,
-        assetIds: download.assetIds ? JSON.parse(download.assetIds) : undefined,
+        assetIds: parsedAssetIds,
         assetFileName,
         assetFileNames,
         createdAt: download.createdAt,
@@ -199,7 +219,7 @@ export async function GET(
     const albumsById = new Map(project.photoAlbums.map(album => [album.id, album.name]))
 
     const photoDownloadEvents = photoAnalyticsRows.map(download => {
-      const photoIds: string[] = download.photoIds ? JSON.parse(download.photoIds) : []
+      const photoIds = safeParseStringArray(download.photoIds)
       return {
         id: download.id,
         type: 'PHOTO_DOWNLOAD' as const,

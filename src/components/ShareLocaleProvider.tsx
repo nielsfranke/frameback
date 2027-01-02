@@ -46,9 +46,13 @@ export default function ShareLocaleProvider({ children }: ShareLocaleProviderPro
 
   // Initial load: check localStorage for saved preference
   useEffect(() => {
-    const saved = localStorage.getItem('shareLanguage')
-    if (saved) {
-      loadMessages(saved)
+    try {
+      const saved = localStorage.getItem('shareLanguage')
+      if (saved) {
+        loadMessages(saved)
+      }
+    } catch {
+      // Ignore storage errors (e.g., private browsing)
     }
   }, [loadMessages])
 

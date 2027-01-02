@@ -417,6 +417,7 @@ export function VideoAssetList({ videoId, videoName, versionLabel, projectId, on
                     onClick={() => handleSetThumbnail(asset.id, asset.fileName)}
                     disabled={settingThumbnail === asset.id}
                     title={isCurrentThumbnail(asset) ? t('removeCustomThumbnail') : t('setAsThumbnail')}
+                    aria-label={isCurrentThumbnail(asset) ? t('removeCustomThumbnail') : t('setAsThumbnail')}
                   >
                     {settingThumbnail === asset.id ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -431,6 +432,7 @@ export function VideoAssetList({ videoId, videoName, versionLabel, projectId, on
                   size="icon"
                   onClick={() => handleDownload(asset.id, asset.fileName)}
                   title={t('downloadAsset')}
+                  aria-label={t('downloadAsset')}
                 >
                   <Download className="h-4 w-4 text-primary" />
                 </Button>
@@ -441,6 +443,7 @@ export function VideoAssetList({ videoId, videoName, versionLabel, projectId, on
                   onClick={() => handleDelete(asset.id, asset.fileName)}
                   disabled={deletingId === asset.id}
                   title={t('deleteAsset')}
+                  aria-label={t('deleteAsset')}
                 >
                   {deletingId === asset.id ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

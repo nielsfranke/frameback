@@ -7,13 +7,16 @@ import { CollapsibleSection } from '@/components/ui/collapsible-section'
 import { Clock, AlertTriangle, CheckCircle, Download } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
-function formatDurationSetting(value: string, unit: string, fallbackValue = 15): string {
+function formatDurationSetting(
+  value: string,
+  unit: string,
+  unitLabels: Record<string, string>,
+  fallbackValue = 15
+): string {
   const parsedValue = Number.parseInt(value, 10)
   const normalizedValue = Number.isFinite(parsedValue) && parsedValue > 0 ? parsedValue : fallbackValue
-  const unitPlural = unit.toLowerCase()
-  const unitSingular = unitPlural.endsWith('s') ? unitPlural.slice(0, -1) : unitPlural
-  const unitLabel = normalizedValue === 1 ? unitSingular : unitPlural
-  return `${normalizedValue} ${unitLabel}`
+  const label = unitLabels[unit] || unit.toLowerCase()
+  return `${normalizedValue} ${label}`
 }
 
 interface SecuritySettingsSectionProps {
@@ -114,6 +117,12 @@ export function SecuritySettingsSection({
   collapsible,
 }: SecuritySettingsSectionProps) {
   const t = useTranslations('settings')
+  const unitLabels: Record<string, string> = {
+    MINUTES: t('security.minutes'),
+    HOURS: t('security.hours'),
+    DAYS: t('security.days'),
+    WEEKS: t('security.weeks'),
+  }
   return (
     <CollapsibleSection
       className="border-border"
@@ -372,7 +381,7 @@ export function SecuritySettingsSection({
 
             <div className="p-3 bg-muted rounded-md">
               <p className="text-sm font-medium">
-                {t('security.currentSetting')} {formatDurationSetting(adminSessionTimeoutValue, adminSessionTimeoutUnit)}
+                {t('security.currentSetting')} {formatDurationSetting(adminSessionTimeoutValue, adminSessionTimeoutUnit, unitLabels)}
               </p>
               <p className="text-xs text-muted-foreground mt-1 flex items-start gap-2">
                 {(() => {
@@ -454,7 +463,7 @@ export function SecuritySettingsSection({
 
             <div className="p-3 bg-muted rounded-md">
               <p className="text-sm font-medium">
-                {t('security.currentSetting')} {formatDurationSetting(sessionTimeoutValue, sessionTimeoutUnit)}
+                {t('security.currentSetting')} {formatDurationSetting(sessionTimeoutValue, sessionTimeoutUnit, unitLabels)}
               </p>
               <p className="text-xs text-muted-foreground mt-1 flex items-start gap-2">
                 {(() => {

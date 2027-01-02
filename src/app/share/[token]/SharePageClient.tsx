@@ -2,10 +2,9 @@
 import { SOURCE_CODE_URL } from '@/lib/app-brand'
 
 import { useEffect, useRef, useState, useCallback } from 'react'
+import dynamic from 'next/dynamic'
 import { useTranslations } from 'next-intl'
 import { useSearchParams, usePathname, useRouter } from 'next/navigation'
-import VideoPlayer from '@/components/VideoPlayer'
-import CommentSection from '@/components/CommentSection'
 import ThumbnailGrid from '@/components/ThumbnailGrid'
 import ThumbnailReel from '@/components/ThumbnailReel'
 import { OTPInput } from '@/components/OTPInput'
@@ -19,13 +18,18 @@ import { loadShareToken, saveShareToken } from '@/lib/share-token-store'
 import { loadPortalSession } from '@/app/portal/portalSession'
 import ThemeToggle from '@/components/ThemeToggle'
 import LanguageToggle from '@/components/LanguageToggle'
-import { ShareTutorial } from '@/components/ShareTutorial'
 import PrivacyBanner, { PRIVACY_STORAGE_KEY } from '@/components/PrivacyBanner'
-import ReverseShareUploadPanel from '@/components/ReverseShareUploadPanel'
-import SharePhotoSection from '@/components/SharePhotoSection'
-import PhotoDeliveryGallery from '@/components/PhotoDeliveryGallery'
-import FramebackShareView from '@/components/frameback-share/FramebackShareView'
 import ShareViewToggle, { loadShareViewMode, type ShareViewMode } from '@/components/ShareViewToggle'
+
+// Code-split heavy share views & upload/tutorial dependencies so auth gates,
+// photo-only galleries, and FramebackShareView only download what they render.
+const VideoPlayer = dynamic(() => import('@/components/VideoPlayer'), { ssr: false })
+const CommentSection = dynamic(() => import('@/components/CommentSection'), { ssr: false })
+const ShareTutorial = dynamic(() => import('@/components/ShareTutorial').then(m => m.ShareTutorial), { ssr: false })
+const ReverseShareUploadPanel = dynamic(() => import('@/components/ReverseShareUploadPanel'), { ssr: false })
+const SharePhotoSection = dynamic(() => import('@/components/SharePhotoSection'), { ssr: false })
+const PhotoDeliveryGallery = dynamic(() => import('@/components/PhotoDeliveryGallery'), { ssr: false })
+const FramebackShareView = dynamic(() => import('@/components/frameback-share/FramebackShareView'), { ssr: false })
 
 interface SharePageClientProps {
   token: string
@@ -75,6 +79,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
   const [initialSeekTime, setInitialSeekTime] = useState<number | null>(null)
   const [initialVideoIndex, setInitialVideoIndex] = useState<number>(0)
   const [shareToken, setShareToken] = useState<string | null>(null)
+  const [tokenReady, setTokenReady] = useState(false)
   const [hideComments, setHideComments] = useState(false)
   const [viewState, setViewState] = useState<'grid' | 'player' | 'gallery'>('grid')
   const [thumbnailsByName, setThumbnailsByName] = useState<Map<string, string>>(new Map())
@@ -99,11 +104,15 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
   }
 
   useEffect(() => {
-    if (!storageKey) return
+    if (!storageKey) {
+      setTokenReady(true)
+      return
+    }
     const stored = loadShareToken(storageKey)
     if (stored) {
       setShareToken(stored)
     }
+    setTokenReady(true)
   }, [storageKey])
 
   // Server extracts recipientId from token - client never decodes token
@@ -196,7 +205,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
 
         tokenCacheRef.current.clear()
 
-        if (projectData.feedbackEnabled) {
+        if (projectData.feedbackEnabled && !newShare) {
           fetchComments()
         }
       }
@@ -207,6 +216,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
   // Company name and default quality loaded from project settings
 
   useEffect(() => {
+    if (!tokenReady) return
     let isMounted = true
 
     async function loadProject() {
@@ -343,7 +353,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
     return () => {
       isMounted = false
     }
-  }, [token, shareToken, storageKey, fetchComments, newShare])
+  }, [token, tokenReady, shareToken, storageKey, fetchComments, newShare])
 
   useEffect(() => {
     if (project?.videosByName) {
@@ -938,10 +948,11 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
                 </div>
                 <Button
                   type="button"
+                  variant="outline"
                   size="default"
                   onClick={handleGuestEntry}
                   disabled={loading}
-                  className="w-full bg-warning text-warning-foreground hover:bg-warning/90 shadow-elevation hover:shadow-elevation-lg hover:-translate-y-0.5 active:translate-y-0 active:shadow-elevation transition-all duration-200"
+                  className="w-full"
                 >
                   {t('continueAsGuest')}
                 </Button>
@@ -1159,14 +1170,7 @@ export default function SharePageClient({ token, newShare = false }: SharePageCl
           </div>
           <div className="pb-4 text-center">
             <p className="text-xs text-muted-foreground/60">
-              <a
-                href="https://www.vitransfer.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-muted-foreground transition-colors"
-              >
-                Powered by Frameback
-              </a>
+              <span>Powered by Frameback</span>
               {' · '}
               <a
                 href={SOURCE_CODE_URL}

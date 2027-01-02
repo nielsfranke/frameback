@@ -41,14 +41,9 @@ export default function KofiWidget() {
           <iframe 
             id='kofiframe' 
             src='https://ko-fi.com/mansivisuals/?hidefeed=true&widget=true&embed=true&preview=true' 
-            style={{
-              border: 'none',
-              width: '100%',
-              background: '#f9f9f9',
-              borderRadius: '8px'
-            }}
+            className="w-full rounded-lg border-0 bg-muted"
             height='712' 
-            title='Support ViTransfer on Ko-fi'
+            title={t('supportViTransfer')}
             loading="lazy"
           />
         </div>

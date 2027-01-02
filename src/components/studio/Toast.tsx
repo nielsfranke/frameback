@@ -22,7 +22,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-20 z-[90] flex justify-center px-4">
         {toast && (
-          <div className="pointer-events-auto flex max-w-xl items-center gap-4 rounded-xl bg-neutral-900 px-4 py-2.5 text-sm text-white shadow-elevation-lg animate-in fade-in slide-in-from-bottom-2">
+          <div className="pointer-events-auto flex max-w-xl items-center gap-4 rounded-xl border border-border/40 bg-neutral-900 px-4 py-2.5 text-sm text-white shadow-elevation-lg animate-in fade-in slide-in-from-bottom-2 dark:bg-zinc-800">
             <span>{toast.text}</span>
             {toast.undo && (
               <button
